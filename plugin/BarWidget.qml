@@ -27,6 +27,24 @@ BarWidget {
   property bool infoOpen: false
   property bool showAllApps: false
 
+  property real barHourglassAngle: 0
+  property real popupHourglassAngle: 0
+  property int hourglassPhase: 0
+  readonly property var hourglassGlyphs: ["󰔠", "󰔟", "󰔞"]
+  readonly property string currentHourglassGlyph: hourglassGlyphs[Math.min(2, hourglassPhase)]
+
+  onTodaySecChanged: {
+    if (!previewSnapshot && todaySec > 0) {
+      barHourglassAngle += 180
+    }
+  }
+
+  onPopupOpenChanged: {
+    if (popupOpen) {
+      hourglassPhase = 0
+    }
+  }
+
   function close() {
     popupOpen = false
     infoOpen = false
@@ -133,12 +151,37 @@ BarWidget {
     id: button
     bar: root.bar
     text: "󰔟"
+    textRotation: root.barHourglassAngle
     labelText: ""
     tooltipText: strings.t("title", "omaUse") + " · " + root.formatDuration(root.todaySec)
+
+    Behavior on textRotation {
+      NumberAnimation {
+        duration: Style.duration(260)
+        easing.type: Easing.Bezier
+        easing.bezierCurve: Style.easeOut
+      }
+    }
 
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.LeftButton) {
         root.popupOpen = !root.popupOpen
+        root.barHourglassAngle += 180
+      }
+    }
+  }
+
+  Timer {
+    id: hourglassTimer
+    running: root.popupOpen
+    interval: 1100
+    repeat: true
+    onTriggered: {
+      if (root.hourglassPhase < 2) {
+        root.hourglassPhase += 1
+      } else {
+        root.hourglassPhase = 0
+        root.popupHourglassAngle += 180
       }
     }
   }
@@ -157,12 +200,32 @@ BarWidget {
       width: parent.width
       spacing: Style.space(12)
 
-      // Header: Title + Info Icon + Today Total
+      // Header: Hourglass + Title + Info Icon + Today Total
       RowLayout {
         Layout.fillWidth: true
         spacing: Style.space(6)
 
         Text {
+          Layout.alignment: Qt.AlignVCenter
+          textFormat: Text.PlainText
+          text: root.currentHourglassGlyph
+          font.family: Style.font.family
+          font.pixelSize: Style.font.subtitle
+          color: Commons.Color.accent
+          rotation: root.popupHourglassAngle
+          transformOrigin: Item.Center
+
+          Behavior on rotation {
+            NumberAnimation {
+              duration: Style.duration(280)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+          }
+        }
+
+        Text {
+          Layout.alignment: Qt.AlignVCenter
           textFormat: Text.PlainText
           text: strings.t("title", "omaUse")
           font.family: Style.font.family
@@ -173,6 +236,7 @@ BarWidget {
 
         Rectangle {
           id: infoBadge
+          Layout.alignment: Qt.AlignVCenter
           width: Style.space(22)
           height: Style.space(22)
           radius: width / 2
@@ -200,6 +264,7 @@ BarWidget {
         Item { Layout.fillWidth: true }
 
         Text {
+          Layout.alignment: Qt.AlignVCenter
           textFormat: Text.PlainText
           text: root.formatDuration(root.todaySec)
           font.family: Style.font.family
@@ -277,8 +342,8 @@ BarWidget {
           ]
         }
 
-        readonly property real padLeft: Style.space(34)
-        readonly property real padRight: Style.space(12)
+        readonly property real padLeft: Style.space(32)
+        readonly property real padRight: Style.space(10)
         readonly property real padTop: Style.space(12)
         readonly property real padBottom: Style.space(22)
         readonly property real plotW: Math.max(10, width - padLeft - padRight)
@@ -337,7 +402,9 @@ BarWidget {
         // Y-axis scale labels (max, mid, 0)
         Text {
           x: 0
-          y: chartContainer.padTop - height / 2
+          y: Math.max(0, chartContainer.padTop - height / 2)
+          width: chartContainer.padLeft - Style.space(6)
+          horizontalAlignment: Text.AlignRight
           textFormat: Text.PlainText
           text: root.formatScale(chartContainer.maxSec)
           font.family: Style.font.family
@@ -349,6 +416,8 @@ BarWidget {
         Text {
           x: 0
           y: chartContainer.padTop + chartContainer.plotH / 2 - height / 2
+          width: chartContainer.padLeft - Style.space(6)
+          horizontalAlignment: Text.AlignRight
           textFormat: Text.PlainText
           text: root.formatScale(chartContainer.maxSec / 2)
           font.family: Style.font.family
@@ -360,6 +429,8 @@ BarWidget {
         Text {
           x: 0
           y: chartContainer.padTop + chartContainer.plotH - height / 2
+          width: chartContainer.padLeft - Style.space(6)
+          horizontalAlignment: Text.AlignRight
           textFormat: Text.PlainText
           text: "0h"
           font.family: Style.font.family
@@ -669,6 +740,7 @@ BarWidget {
         visible: root.appsList.length > 0
         interactive: root.showAllApps
         implicitHeight: root.showAllApps ? Math.min(Style.space(220), contentHeight) : contentHeight
+        Layout.preferredHeight: root.showAllApps ? Math.min(Style.space(220), contentHeight) : contentHeight
         clip: true
         spacing: Style.space(6)
         model: root.showAllApps ? root.appsList : root.appsList.slice(0, 5)
