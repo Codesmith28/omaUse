@@ -61,6 +61,8 @@ Item {
   property bool locked: false
   property bool isIdle: idleMonitor.isIdle
   property bool trackingActive: !isIdle && !locked
+  property int serveRestartAttempts: 0
+  property double serveStartedAtMs: 0
 
   function setting(name, fallback) {
     var v = widgetSettings ? widgetSettings[name] : undefined
@@ -109,10 +111,19 @@ Item {
       sendTick()
     }
   }
+  onIdleTimeoutSecChanged: idleRearmTimer.restart()
+
   onWeekStartChanged: sendConfig()
+
+  Timer {
+    id: idleRearmTimer
+    interval: 150
+    repeat: false
+  }
 
   IdleMonitor {
     id: idleMonitor
+    enabled: !idleRearmTimer.running
     timeout: root.idleTimeoutSec
     respectInhibitors: root.respectInhibitors
 
@@ -139,10 +150,10 @@ Item {
 
   Timer {
     id: serveRestartTimer
-    interval: 2000
+    interval: Math.min(30000, 2000 * Math.pow(2, Math.max(0, root.serveRestartAttempts - 1)))
     repeat: false
     onTriggered: {
-      if (!serveProcess.running) {
+      if (!serveProcess.running && root.serveRestartAttempts <= 6) {
         serveProcess.running = true
       }
     }
@@ -168,19 +179,29 @@ Item {
     id: serveProcess
     stdinEnabled: true
     running: true
-    command: [
-      "sh",
-      "-c",
-      "if [ -x \"$1\" ]; then exec \"$1\" serve; else exec omause serve; fi",
-      "sh",
-      root.resolvedBinPath
-    ]
+    command: [root.resolvedBinPath, "serve"]
+    stderr: SplitParser {
+      onRead: function(line) {
+        console.warn("omause:", line)
+      }
+    }
     onStarted: {
+      root.serveStartedAtMs = Date.now()
       root.sendConfig()
       root.sendTick()
     }
     onExited: function(code, status) {
-      serveRestartTimer.restart()
+      var ranLongEnough = root.serveStartedAtMs > 0 && (Date.now() - root.serveStartedAtMs) > 10000
+      root.serveStartedAtMs = 0
+      if (ranLongEnough) {
+        root.serveRestartAttempts = 0
+      }
+      if (root.serveRestartAttempts < 6) {
+        root.serveRestartAttempts += 1
+        serveRestartTimer.restart()
+      } else {
+        console.warn("omause: serveProcess exceeded max restart attempts (6); stopping")
+      }
     }
   }
 

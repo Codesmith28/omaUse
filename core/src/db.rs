@@ -1,4 +1,5 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::ptr;
 
@@ -87,6 +88,7 @@ impl Db {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("create_dir_all failed: {e}"))?;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
             }
         }
         let c_path = CString::new(path.to_string_lossy().as_bytes())
@@ -108,7 +110,8 @@ impl Db {
 
         let db = Self { handle };
         db.exec_batch(
-            "PRAGMA journal_mode=WAL;\
+            "PRAGMA busy_timeout=5000;\
+             PRAGMA journal_mode=WAL;\
              PRAGMA synchronous=NORMAL;\
              CREATE TABLE IF NOT EXISTS daily_usage (\
                  date TEXT PRIMARY KEY,\
@@ -131,6 +134,9 @@ impl Db {
                  PRIMARY KEY (date, app_id)\
              );",
         )?;
+        if path.exists() {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(db)
     }
 
@@ -180,12 +186,14 @@ impl Db {
     }
 
     fn bind_text(&self, stmt: &Stmt, bind_index: c_int, value: &str) -> Result<(), String> {
+        let len = c_int::try_from(value.len())
+            .map_err(|_| "text value exceeds c_int::MAX".to_string())?;
         let result_code = unsafe {
             sqlite3_bind_text(
                 stmt.raw,
                 bind_index,
                 value.as_ptr().cast::<c_char>(),
-                value.len() as c_int,
+                len,
                 SQLITE_TRANSIENT,
             )
         };
@@ -203,16 +211,34 @@ impl Db {
         Ok(())
     }
 
+    pub fn with_transaction<T, F: FnOnce(&Self) -> Result<T, String>>(
+        &self,
+        f: F,
+    ) -> Result<T, String> {
+        self.exec_batch("BEGIN IMMEDIATE;")?;
+        match f(self) {
+            Ok(val) => {
+                self.exec_batch("COMMIT;")?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = self.exec_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
     pub fn add_daily_usage(&self, date: &str, sec: u64) -> Result<(), String> {
         if sec == 0 {
             return Ok(());
         }
+        let sec_i64 = i64::try_from(sec).map_err(|_| "sec exceeds i64::MAX".to_string())?;
         let stmt = self.prepare(
             "INSERT INTO daily_usage (date, active_sec) VALUES (?1, ?2) \
              ON CONFLICT(date) DO UPDATE SET active_sec = active_sec + excluded.active_sec",
         )?;
         self.bind_text(&stmt, 1, date)?;
-        self.bind_i64(&stmt, 2, sec as i64)?;
+        self.bind_i64(&stmt, 2, sec_i64)?;
         let rc = unsafe { sqlite3_step(stmt.raw) };
         if rc != SQLITE_DONE {
             return Err(self.last_error());
@@ -246,10 +272,11 @@ impl Db {
     }
 
     pub fn get_recent_days(&self, limit: usize) -> Result<Vec<(String, u64)>, String> {
+        let limit_i64 = i64::try_from(limit).map_err(|_| "limit exceeds i64::MAX".to_string())?;
         let stmt = self.prepare(
             "SELECT date, active_sec FROM daily_usage ORDER BY date DESC LIMIT ?1",
         )?;
-        self.bind_i64(&stmt, 1, limit as i64)?;
+        self.bind_i64(&stmt, 1, limit_i64)?;
         let mut out = Vec::new();
         loop {
             let rc = unsafe { sqlite3_step(stmt.raw) };
@@ -309,7 +336,7 @@ impl Db {
         Ok(())
     }
 
-    fn delete_where_date_op(&self, comparator: &str, date_arg: &str) -> Result<(), String> {
+    fn delete_where_date_op_in_tx(&self, comparator: &str, date_arg: &str) -> Result<(), String> {
         for table in ["daily_usage", "sessions", "app_usage"] {
             let sql = format!("DELETE FROM {table} WHERE date {comparator} ?1");
             let stmt = self.prepare(&sql)?;
@@ -321,29 +348,40 @@ impl Db {
         Ok(())
     }
 
+    fn delete_where_date_op(&self, comparator: &str, date_arg: &str) -> Result<(), String> {
+        self.with_transaction(|tx| tx.delete_where_date_op_in_tx(comparator, date_arg))
+    }
+
     pub fn reset_date(&self, date: &str) -> Result<(), String> {
         self.delete_where_date_op("=", date)
     }
 
     pub fn reset_all(&self) -> Result<(), String> {
-        self.exec_batch("DELETE FROM daily_usage; DELETE FROM sessions; DELETE FROM app_usage;")
+        self.with_transaction(|tx| {
+            tx.exec_batch("DELETE FROM daily_usage; DELETE FROM sessions; DELETE FROM app_usage;")
+        })
     }
 
     pub fn prune_older_than(&self, cutoff_date: &str) -> Result<(), String> {
         self.delete_where_date_op("<", cutoff_date)
     }
 
+    pub fn prune_older_than_in_tx(&self, cutoff_date: &str) -> Result<(), String> {
+        self.delete_where_date_op_in_tx("<", cutoff_date)
+    }
+
     pub fn add_app_usage(&self, date: &str, app_id: &str, sec: u64) -> Result<(), String> {
         if sec == 0 || app_id.is_empty() {
             return Ok(());
         }
+        let sec_i64 = i64::try_from(sec).map_err(|_| "sec exceeds i64::MAX".to_string())?;
         let stmt = self.prepare(
             "INSERT INTO app_usage (date, app_id, active_sec) VALUES (?1, ?2, ?3) \
              ON CONFLICT(date, app_id) DO UPDATE SET active_sec = active_sec + excluded.active_sec",
         )?;
         self.bind_text(&stmt, 1, date)?;
         self.bind_text(&stmt, 2, app_id)?;
-        self.bind_i64(&stmt, 3, sec as i64)?;
+        self.bind_i64(&stmt, 3, sec_i64)?;
         let rc = unsafe { sqlite3_step(stmt.raw) };
         if rc != SQLITE_DONE {
             return Err(self.last_error());
@@ -394,6 +432,14 @@ mod tests {
         std::env::temp_dir().join(format!("omause_test_{name}_{nanos}.db"))
     }
 
+    fn cleanup_db_files(path: &Path) {
+        let _ = std::fs::remove_file(path);
+        let wal = Path::new(&format!("{}-wal", path.display())).to_path_buf();
+        let shm = Path::new(&format!("{}-shm", path.display())).to_path_buf();
+        let _ = std::fs::remove_file(wal);
+        let _ = std::fs::remove_file(shm);
+    }
+
     #[test]
     fn daily_usage_and_monthly_sum() {
         let path = temp_db_path("monthly");
@@ -408,7 +454,7 @@ mod tests {
         assert_eq!(db.get_month_usage("2026-11").unwrap(), 999);
 
         drop(db);
-        let _ = std::fs::remove_file(&path);
+        cleanup_db_files(&path);
     }
 
     #[test]
@@ -425,7 +471,7 @@ mod tests {
         assert_eq!(db.get_daily_usage("2026-12-16").unwrap(), 30);
 
         drop(db);
-        let _ = std::fs::remove_file(&path);
+        cleanup_db_files(&path);
     }
 
     #[test]
@@ -441,7 +487,7 @@ mod tests {
         assert_eq!(db.get_daily_usage("2026-12-16").unwrap(), 0);
 
         drop(db);
-        let _ = std::fs::remove_file(&path);
+        cleanup_db_files(&path);
     }
 
     #[test]
@@ -469,6 +515,38 @@ mod tests {
         assert_eq!(db.get_apps_for_date("2026-12-16").unwrap().len(), 3);
 
         drop(db);
-        let _ = std::fs::remove_file(&path);
+        cleanup_db_files(&path);
+    }
+
+    #[test]
+    fn checked_ffi_bounds_and_transaction_rollback() {
+        let path = temp_db_path("tx_bounds");
+        let db = Db::open(&path).unwrap();
+
+        assert!(db.add_daily_usage("2026-12-16", u64::MAX).is_err());
+        assert!(db.add_app_usage("2026-12-16", "firefox", u64::MAX).is_err());
+
+        let res: Result<(), String> = db.with_transaction(|tx| {
+            tx.add_daily_usage("2026-12-16", 120)?;
+            Err("simulated failure".to_string())
+        });
+        assert!(res.is_err());
+        assert_eq!(db.get_daily_usage("2026-12-16").unwrap(), 0);
+
+        db.with_transaction(|tx| {
+            tx.add_daily_usage("2026-12-16", 120)?;
+            tx.add_app_usage("2026-12-16", "firefox", 120)?;
+            tx.prune_older_than_in_tx("2026-09-17")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(db.get_daily_usage("2026-12-16").unwrap(), 120);
+        assert_eq!(
+            db.get_apps_for_date("2026-12-16").unwrap(),
+            vec![("firefox".to_string(), 120)]
+        );
+
+        drop(db);
+        cleanup_db_files(&path);
     }
 }

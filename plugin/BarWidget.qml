@@ -92,8 +92,55 @@ BarWidget {
     onLoaded: {
       try {
         var parsed = JSON.parse(text())
-        if (parsed && typeof parsed === "object") {
-          root.fileSnapshot = parsed
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
+
+        function clampSec(v) {
+          var n = Number(v)
+          return (isFinite(n) && n >= 0) ? Math.floor(n) : 0
+        }
+
+        var safeApps = []
+        if (Array.isArray(parsed.apps)) {
+          var capped = parsed.apps.slice(0, 200)
+          for (var i = 0; i < capped.length; i++) {
+            var a = capped[i]
+            if (!a || typeof a !== "object") continue
+            safeApps.push({
+              id: String(a.id || "").slice(0, 64),
+              name: String(a.name || a.id || "").slice(0, 64),
+              sec: clampSec(a.sec)
+            })
+          }
+        }
+
+        var safeWeek = root.fileSnapshot.week
+        if (Array.isArray(parsed.week) && parsed.week.length === 7) {
+          var validWeek = true
+          var builtWeek = []
+          for (var w = 0; w < 7; w++) {
+            var d = parsed.week[w]
+            if (!d || typeof d !== "object" || Array.isArray(d)) {
+              validWeek = false
+              break
+            }
+            builtWeek.push({
+              label: String(d.label || "").slice(0, 8),
+              sec: clampSec(d.sec),
+              isToday: Boolean(d.isToday),
+              isFuture: Boolean(d.isFuture)
+            })
+          }
+          if (validWeek) safeWeek = builtWeek
+        }
+
+        root.fileSnapshot = {
+          todaySec: clampSec(parsed.todaySec),
+          weekTotalSec: clampSec(parsed.weekTotalSec),
+          weekAvgSec: clampSec(parsed.weekAvgSec),
+          monthSec: clampSec(parsed.monthSec),
+          weekStart: Number(parsed.weekStart) || 1,
+          week: safeWeek,
+          apps: safeApps
         }
       } catch (e) {
         // Ignore transient partial writes
