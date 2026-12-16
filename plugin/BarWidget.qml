@@ -65,11 +65,11 @@ BarWidget {
     directory: Qt.resolvedUrl("i18n")
   }
 
-  function fmtNum(n) {
+  function fmtNum(n, decimals) {
     if (Commons.I18n && typeof Commons.I18n.formatNumber === "function") {
-      return Commons.I18n.formatNumber(n)
+      return decimals !== undefined ? Commons.I18n.formatNumber(n, decimals) : Commons.I18n.formatNumber(n)
     }
-    return String(n)
+    return decimals !== undefined ? Number(n).toFixed(decimals) : String(n)
   }
 
   function formatDuration(sec) {
@@ -85,8 +85,14 @@ BarWidget {
   }
 
   function formatScale(sec) {
-    var hrs = Math.round((Number(sec) || 0) / 3600)
-    return fmtNum(hrs) + "h"
+    var totalMins = Math.round((Number(sec) || 0) / 60)
+    if (totalMins === 0) return "0h"
+    var hrs = Math.floor(totalMins / 60)
+    var mins = totalMins % 60
+    if (hrs === 0) return fmtNum(mins) + "m"
+    if (mins === 0) return fmtNum(hrs) + "h"
+    if (mins === 30) return fmtNum(hrs + 0.5, 1) + "h"
+    return fmtNum(hrs) + "h " + fmtNum(mins) + "m"
   }
 
   function dayLabel(raw) {
@@ -271,7 +277,7 @@ BarWidget {
           ]
         }
 
-        readonly property real padLeft: Style.space(28)
+        readonly property real padLeft: Style.space(34)
         readonly property real padRight: Style.space(12)
         readonly property real padTop: Style.space(12)
         readonly property real padBottom: Style.space(22)
@@ -279,13 +285,16 @@ BarWidget {
         readonly property real plotH: Math.max(10, height - padTop - padBottom)
 
         readonly property real maxSec: {
-          var m = 3600
+          var m = 0
           for (var i = 0; i < weekData.length; i++) {
             if (!weekData[i].isFuture) {
               m = Math.max(m, Number(weekData[i].sec) || 0)
             }
           }
-          return Math.ceil(m / 3600) * 3600
+          if (m <= 3600) return 3600
+          if (m <= 7200) return 7200
+          if (m <= 10800) return 10800
+          return Math.ceil(m / 7200) * 7200
         }
 
         readonly property var allPoints: {
