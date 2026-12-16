@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
@@ -34,7 +35,23 @@ Item {
   }
 
   readonly property var activeToplevel: ToplevelManager.activeToplevel
-  readonly property string activeAppId: activeToplevel && activeToplevel.appId ? String(activeToplevel.appId).slice(0, 64) : ""
+  readonly property string activeAppId: {
+    if (!activeToplevel) return ""
+    if (activeToplevel.appId && String(activeToplevel.appId).trim() !== "") {
+      return String(activeToplevel.appId).slice(0, 64)
+    }
+    var entries = Hyprland.toplevels && Hyprland.toplevels.values ? Hyprland.toplevels.values : []
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i]
+      if (entry && entry.wayland === activeToplevel && entry.lastIpcObject) {
+        var cls = entry.lastIpcObject.class || entry.lastIpcObject.initialClass
+        if (cls && String(cls).trim() !== "") {
+          return String(cls).slice(0, 64)
+        }
+      }
+    }
+    return ""
+  }
 
   readonly property string resolvedBinPath: {
     var url = String(Qt.resolvedUrl("bin/omause"))

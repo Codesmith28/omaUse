@@ -221,7 +221,7 @@ impl Tracker {
         self.last_ts = Some(timestamp_sec);
         self.last_active = is_active;
         self.last_app = if is_active {
-            sanitize_app_id(app)
+            Some(sanitize_app_id(app).unwrap_or_else(|| "desktop".to_string()))
         } else {
             None
         };
@@ -276,6 +276,24 @@ mod tests {
         let (c3, a3) = tracker.on_tick(true, false, Some("ghostty"), t0 + 105);
         assert_eq!(c3, vec![(local_date(t0).key, 60)]);
         assert_eq!(a3.as_deref(), Some("ghostty"));
+    }
+
+    #[test]
+    fn empty_or_none_app_attributes_to_desktop() {
+        let t0 = 1_797_431_400;
+        let mut tracker = Tracker::new(t0);
+
+        let (c1, a1) = tracker.on_tick(true, false, None, t0);
+        assert!(c1.is_empty());
+        assert_eq!(a1, None);
+
+        let (c2, a2) = tracker.on_tick(true, false, Some(""), t0 + 30);
+        assert_eq!(c2, vec![(local_date(t0).key, 30)]);
+        assert_eq!(a2.as_deref(), Some("desktop"));
+
+        let (c3, a3) = tracker.on_tick(true, false, Some("firefox"), t0 + 60);
+        assert_eq!(c3, vec![(local_date(t0).key, 30)]);
+        assert_eq!(a3.as_deref(), Some("desktop"));
     }
 
     #[test]

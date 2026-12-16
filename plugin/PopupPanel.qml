@@ -15,6 +15,7 @@ Item {
 
   property bool infoOpen: false
   property bool showAllApps: false
+  property real sandProgress: 0.0
 
   property int hoveredDayIndex: -1
   property int selectedDayIndex: -1
@@ -89,24 +90,113 @@ Item {
         Layout.fillWidth: true
         spacing: Style.space(6)
 
-        Text {
-          id: headerHourglass
+        Item {
+          id: hourglassIcon
           Layout.alignment: Qt.AlignVCenter
-          textFormat: Text.PlainText
-          text: "󰔟"
-          font.family: Style.font.family
-          font.pixelSize: Style.font.heading
-          color: Commons.Color.accent
+          implicitWidth: Style.font.heading
+          implicitHeight: Style.font.heading
           transformOrigin: Item.Center
+
+          readonly property real w: width
+          readonly property real h: height
+          readonly property real padX: w * 0.18
+          readonly property real padY: h * 0.1
+          readonly property real cx: w * 0.5
+          readonly property real cy: h * 0.5
+          readonly property real topY: padY
+          readonly property real botY: h - padY
+          readonly property real halfW: cx - padX
+          readonly property real topLevel: 1.0 - panel.sandProgress
+          readonly property real botLevel: panel.sandProgress
+
+          Shape {
+            anchors.fill: parent
+            antialiasing: true
+
+            // Top bulb sand triangle (shrinks from full to empty)
+            ShapePath {
+              strokeWidth: 0
+              strokeColor: "transparent"
+              fillColor: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.9)
+              startX: hourglassIcon.cx - hourglassIcon.halfW * hourglassIcon.topLevel * 0.78
+              startY: hourglassIcon.cy - (hourglassIcon.cy - hourglassIcon.topY) * hourglassIcon.topLevel * 0.82
+              PathLine {
+                x: hourglassIcon.cx + hourglassIcon.halfW * hourglassIcon.topLevel * 0.78
+                y: hourglassIcon.cy - (hourglassIcon.cy - hourglassIcon.topY) * hourglassIcon.topLevel * 0.82
+              }
+              PathLine { x: hourglassIcon.cx; y: hourglassIcon.cy }
+            }
+
+            // Bottom bulb sand trapezoid (fills from bottom up)
+            ShapePath {
+              strokeWidth: 0
+              strokeColor: "transparent"
+              fillColor: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.9)
+              startX: hourglassIcon.cx - hourglassIcon.halfW * 0.82
+              startY: hourglassIcon.botY
+              PathLine {
+                x: hourglassIcon.cx + hourglassIcon.halfW * 0.82
+                y: hourglassIcon.botY
+              }
+              PathLine {
+                x: hourglassIcon.cx + hourglassIcon.halfW * (1.0 - hourglassIcon.botLevel * 0.65) * 0.82
+                y: hourglassIcon.botY - (hourglassIcon.botY - hourglassIcon.cy) * hourglassIcon.botLevel * 0.82
+              }
+              PathLine {
+                x: hourglassIcon.cx - hourglassIcon.halfW * (1.0 - hourglassIcon.botLevel * 0.65) * 0.82
+                y: hourglassIcon.botY - (hourglassIcon.botY - hourglassIcon.cy) * hourglassIcon.botLevel * 0.82
+              }
+            }
+
+            // Falling center stream
+            ShapePath {
+              strokeWidth: (panel.sandProgress > 0.02 && panel.sandProgress < 0.96) ? 1.2 : 0
+              strokeColor: (panel.sandProgress > 0.02 && panel.sandProgress < 0.96) ? Commons.Color.accent : "transparent"
+              fillColor: "transparent"
+              startX: hourglassIcon.cx
+              startY: hourglassIcon.cy
+              PathLine {
+                x: hourglassIcon.cx
+                y: hourglassIcon.botY - (hourglassIcon.botY - hourglassIcon.cy) * hourglassIcon.botLevel * 0.8
+              }
+            }
+
+            // Hourglass outline + top/bottom caps
+            ShapePath {
+              strokeWidth: 1.5
+              strokeColor: Commons.Color.accent
+              fillColor: "transparent"
+              capStyle: ShapePath.RoundCap
+              joinStyle: ShapePath.RoundJoin
+              startX: hourglassIcon.padX
+              startY: hourglassIcon.topY
+              PathLine { x: hourglassIcon.w - hourglassIcon.padX; y: hourglassIcon.topY }
+              PathLine { x: hourglassIcon.padX; y: hourglassIcon.botY }
+              PathLine { x: hourglassIcon.w - hourglassIcon.padX; y: hourglassIcon.botY }
+              PathLine { x: hourglassIcon.padX; y: hourglassIcon.topY }
+            }
+          }
 
           SequentialAnimation {
             running: panel.isOpen && Style.duration(1) > 0
             loops: Animation.Infinite
-            onRunningChanged: if (!running) headerHourglass.rotation = 0
+            onRunningChanged: {
+              if (!running) {
+                hourglassIcon.rotation = 0
+                panel.sandProgress = 0
+              }
+            }
 
-            PauseAnimation { duration: 1100 }
             NumberAnimation {
-              target: headerHourglass
+              target: panel
+              property: "sandProgress"
+              from: 0
+              to: 1
+              duration: 1400
+              easing.type: Easing.Linear
+            }
+            NumberAnimation {
+              target: hourglassIcon
               property: "rotation"
               from: 0
               to: 180
@@ -114,15 +204,11 @@ Item {
               easing.type: Easing.Bezier
               easing.bezierCurve: Style.easeOut
             }
-            PauseAnimation { duration: 1100 }
-            NumberAnimation {
-              target: headerHourglass
-              property: "rotation"
-              from: 180
-              to: 360
-              duration: Style.duration(360)
-              easing.type: Easing.Bezier
-              easing.bezierCurve: Style.easeOut
+            ScriptAction {
+              script: {
+                hourglassIcon.rotation = 0
+                panel.sandProgress = 0
+              }
             }
           }
         }
