@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "codesmith28.omause",
+  "name": "omaUse",
+  "author": "codesmith28",
+  "version": "0.2.0",
+  "description": "Screen time tracker and app usage monitor for Omarchy.",
+  "kinds": ["service", "bar-widget"],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "omaUse",
+    "category": "Time",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "idleTimeoutSec": 180,
+      "respectInhibitors": true
+    },
+    "schema": [
+      {
+        "key": "idleTimeoutSec",
+        "type": "integer",
+        "label": "Idle timeout (seconds)",
+        "min": 30,
+        "max": 3600,
+        "step": 30
+      },
+      {
+        "key": "respectInhibitors",
+        "type": "boolean",
+        "label": "Pause idle detection on inhibitors"
+      }
+    ]
+  }
+}

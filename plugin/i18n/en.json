@@ -1,0 +1,17 @@
+{
+  "title": "omaUse",
+  "info.body": "Tracks active screen time via Wayland idle & appId. Excludes idle, lock, and sleep. Stored locally in SQLite3 (90 days). No window titles or keystrokes.",
+  "stats.week": "This Week",
+  "stats.month": "This Month",
+  "apps.title": "Top Apps",
+  "apps.all": "All",
+  "apps.top5": "Show Top 5",
+  "apps.empty": "No app activity recorded today",
+  "days.mo": "Mo",
+  "days.tu": "Tu",
+  "days.we": "We",
+  "days.th": "Th",
+  "days.fr": "Fr",
+  "days.sa": "Sa",
+  "days.su": "Su"
+}

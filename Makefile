@@ -1,0 +1,51 @@
+PLUGIN_ID := codesmith28.omause
+PLUGIN_DIR := $(HOME)/.config/omarchy/plugins/$(PLUGIN_ID)
+REPO := codesmith28/omaUse
+STATE_DIR := $(HOME)/.local/state/omarchy/omause
+
+.PHONY: dev prod test validate uninstall clean
+
+dev:
+	cargo build --manifest-path core/Cargo.toml --release
+	mkdir -p $(PLUGIN_DIR)/bin
+	cp -r plugin/* $(PLUGIN_DIR)/
+	install -m 755 core/target/release/omause $(PLUGIN_DIR)/bin/omause
+	omarchy plugin validate $(PLUGIN_DIR)
+	omarchy-shell shell rescanPlugins || true
+	omarchy plugin enable $(PLUGIN_ID)
+	omarchy-shell shell reloadPlugins || true
+
+prod:
+	@command -v sqlite3 >/dev/null 2>&1 || sudo pacman -S --needed sqlite
+	@ARCH=$$(uname -m); \
+	case "$$ARCH" in \
+		x86_64|aarch64) ;; \
+		*) echo "Unsupported architecture: $$ARCH" >&2; exit 1 ;; \
+	esac; \
+	TMPDIR=$$(mktemp -d); \
+	trap 'rm -rf "$$TMPDIR"' EXIT; \
+	curl -fsSL "https://github.com/$(REPO)/releases/latest/download/omause-linux-$$ARCH" -o "$$TMPDIR/omause-linux-$$ARCH"; \
+	curl -fsSL "https://github.com/$(REPO)/releases/latest/download/SHA256SUMS" -o "$$TMPDIR/SHA256SUMS"; \
+	(cd "$$TMPDIR" && grep "omause-linux-$$ARCH" SHA256SUMS | sha256sum -c -); \
+	mkdir -p $(PLUGIN_DIR)/bin; \
+	cp -r plugin/* $(PLUGIN_DIR)/; \
+	install -m 755 "$$TMPDIR/omause-linux-$$ARCH" $(PLUGIN_DIR)/bin/omause; \
+	omarchy plugin validate $(PLUGIN_DIR); \
+	omarchy-shell shell rescanPlugins || true; \
+	omarchy plugin enable $(PLUGIN_ID); \
+	omarchy-shell shell reloadPlugins || true
+
+test:
+	cargo test --manifest-path core/Cargo.toml
+	omarchy plugin validate plugin
+
+validate:
+	omarchy plugin validate plugin
+
+uninstall:
+	omarchy plugin disable $(PLUGIN_ID) || true
+	rm -rf $(PLUGIN_DIR)
+	@if [ "$(PURGE)" = "1" ]; then rm -rf $(STATE_DIR); fi
+
+clean:
+	cargo clean --manifest-path core/Cargo.toml

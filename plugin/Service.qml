@@ -1,0 +1,181 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+import qs.Commons
+
+Item {
+  id: root
+
+  property var shell: null
+
+  readonly property var widgetSettings: {
+    var layout = shell && shell.barConfig && shell.barConfig.layout ? shell.barConfig.layout : null
+    if (!layout) return ({})
+    var sections = ["left", "centerBegin", "center", "centerEnd", "tray", "right"]
+    for (var s = 0; s < sections.length; s++) {
+      var list = layout[sections[s]]
+      if (!list || typeof list.length !== "number") continue
+      for (var i = 0; i < list.length; i++) {
+        var entry = list[i]
+        if (entry && entry.id === "codesmith28.omause") {
+          return entry
+        }
+      }
+    }
+    return ({})
+  }
+
+  readonly property int idleTimeoutSec: Math.max(30, Number(setting("idleTimeoutSec", 180)) || 180)
+  readonly property bool respectInhibitors: setting("respectInhibitors", true) !== false
+  readonly property int weekStart: {
+    var d = Qt.locale().firstDayOfWeek
+    return (d >= 1 && d <= 7) ? d : 1
+  }
+
+  readonly property var activeToplevel: ToplevelManager.activeToplevel
+  readonly property string activeAppId: activeToplevel && activeToplevel.appId ? String(activeToplevel.appId).slice(0, 64) : ""
+
+  readonly property string resolvedBinPath: {
+    var url = String(Qt.resolvedUrl("bin/omause"))
+    return url.indexOf("file://") === 0 ? url.slice(7) : url
+  }
+
+  property bool locked: false
+  property bool isIdle: idleMonitor.isIdle
+  property bool trackingActive: !isIdle && !locked
+
+  function setting(name, fallback) {
+    var v = widgetSettings ? widgetSettings[name] : undefined
+    return (v === undefined || v === null) ? fallback : v
+  }
+
+  function sendCommand(obj) {
+    if (!serveProcess.running) return false
+    serveProcess.write(JSON.stringify(obj) + "\n")
+    return true
+  }
+
+  function sendTick() {
+    sendCommand({
+      op: "tick",
+      active: root.trackingActive,
+      locked: root.locked,
+      app: root.activeAppId,
+      ts: Math.floor(Date.now() / 1000)
+    })
+  }
+
+  function sendConfig() {
+    sendCommand({
+      op: "config",
+      weekStart: root.weekStart
+    })
+  }
+
+  function checkLockState() {
+    if (!lockCheckProcess.running) {
+      lockCheckProcess.running = true
+    }
+  }
+
+  Component.onCompleted: {
+    checkLockState()
+  }
+
+  onTrackingActiveChanged: sendTick()
+  onActiveAppIdChanged: {
+    if (trackingActive) {
+      sendTick()
+    }
+  }
+  onWeekStartChanged: sendConfig()
+
+  IdleMonitor {
+    id: idleMonitor
+    timeout: root.idleTimeoutSec
+    respectInhibitors: root.respectInhibitors
+
+    onIsIdleChanged: {
+      root.checkLockState()
+    }
+  }
+
+  Timer {
+    id: tickTimer
+    interval: 60000
+    repeat: true
+    running: root.trackingActive
+    onTriggered: root.sendTick()
+  }
+
+  Timer {
+    id: serveRestartTimer
+    interval: 2000
+    repeat: false
+    onTriggered: {
+      if (!serveProcess.running) {
+        serveProcess.running = true
+      }
+    }
+  }
+
+  Process {
+    id: lockCheckProcess
+    command: ["omarchy-shell", "lock", "isLocked"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var out = String(text).trim().toLowerCase()
+        root.locked = (out === "true" || out === "1" || out === "locked")
+      }
+    }
+    onExited: function(code, status) {
+      if (code !== 0 && root.locked) {
+        root.locked = false
+      }
+    }
+  }
+
+  Process {
+    id: serveProcess
+    stdinEnabled: true
+    running: true
+    command: [
+      "sh",
+      "-c",
+      "if [ -x \"$1\" ]; then exec \"$1\" serve; else exec omause serve; fi",
+      "sh",
+      root.resolvedBinPath
+    ]
+    onStarted: {
+      root.sendConfig()
+      root.sendTick()
+    }
+    onExited: function(code, status) {
+      serveRestartTimer.restart()
+    }
+  }
+
+  ShellIpc {
+    target: "codesmith28.omause"
+
+    function status(): string {
+      return JSON.stringify({
+        active: root.trackingActive,
+        idle: root.isIdle,
+        locked: root.locked,
+        app: root.activeAppId,
+        weekStart: root.weekStart,
+        idleTimeoutSec: root.idleTimeoutSec
+      })
+    }
+
+    function resetToday(): string {
+      root.sendCommand({
+        op: "reset_today",
+        ts: Math.floor(Date.now() / 1000)
+      })
+      return JSON.stringify({ reset: true })
+    }
+  }
+}

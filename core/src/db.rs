@@ -1,0 +1,474 @@
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::Path;
+use std::ptr;
+
+#[repr(C)]
+struct Sqlite3 {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct Sqlite3Stmt {
+    _private: [u8; 0],
+}
+
+const SQLITE_OK: c_int = 0;
+const SQLITE_ROW: c_int = 100;
+const SQLITE_DONE: c_int = 101;
+const SQLITE_TRANSIENT: isize = -1;
+
+#[link(name = "sqlite3")]
+unsafe extern "C" {
+    fn sqlite3_open(filename: *const c_char, out_db: *mut *mut Sqlite3) -> c_int;
+    fn sqlite3_close(db: *mut Sqlite3) -> c_int;
+    fn sqlite3_exec(
+        db: *mut Sqlite3,
+        sql_ptr: *const c_char,
+        callback: *const c_void,
+        arg: *mut c_void,
+        errmsg: *mut *mut c_char,
+    ) -> c_int;
+    fn sqlite3_free(ptr: *mut c_void);
+    fn sqlite3_prepare_v2(
+        db: *mut Sqlite3,
+        sql_ptr: *const c_char,
+        sql_len: c_int,
+        out_stmt: *mut *mut Sqlite3Stmt,
+        pz_tail: *mut *const c_char,
+    ) -> c_int;
+    fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_finalize(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_bind_text(
+        stmt: *mut Sqlite3Stmt,
+        bind_index: c_int,
+        value: *const c_char,
+        value_len: c_int,
+        destructor: isize,
+    ) -> c_int;
+    fn sqlite3_bind_int64(stmt: *mut Sqlite3Stmt, bind_index: c_int, value: i64) -> c_int;
+    fn sqlite3_column_int64(stmt: *mut Sqlite3Stmt, column_index: c_int) -> i64;
+    fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, column_index: c_int) -> *const u8;
+    fn sqlite3_errmsg(db: *mut Sqlite3) -> *const c_char;
+}
+
+pub struct Db {
+    handle: *mut Sqlite3,
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                sqlite3_close(self.handle);
+            }
+            self.handle = ptr::null_mut();
+        }
+    }
+}
+
+struct Stmt {
+    raw: *mut Sqlite3Stmt,
+}
+
+impl Drop for Stmt {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe {
+                sqlite3_finalize(self.raw);
+            }
+            self.raw = ptr::null_mut();
+        }
+    }
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create_dir_all failed: {e}"))?;
+            }
+        }
+        let c_path = CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|_| "invalid db path".to_string())?;
+        let mut handle: *mut Sqlite3 = ptr::null_mut();
+        let rc = unsafe { sqlite3_open(c_path.as_ptr(), &mut handle) };
+        if rc != SQLITE_OK {
+            let msg = if handle.is_null() {
+                format!("sqlite3_open failed with code {rc}")
+            } else {
+                let err = unsafe { CStr::from_ptr(sqlite3_errmsg(handle)) }
+                    .to_string_lossy()
+                    .into_owned();
+                unsafe { sqlite3_close(handle) };
+                err
+            };
+            return Err(msg);
+        }
+
+        let db = Self { handle };
+        db.exec_batch(
+            "PRAGMA journal_mode=WAL;\
+             PRAGMA synchronous=NORMAL;\
+             CREATE TABLE IF NOT EXISTS daily_usage (\
+                 date TEXT PRIMARY KEY,\
+                 active_sec INTEGER NOT NULL\
+             );\
+             CREATE TABLE IF NOT EXISTS sessions (\
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,\
+                 date TEXT NOT NULL,\
+                 started_at INTEGER NOT NULL,\
+                 ended_at INTEGER NOT NULL\
+             );\
+             CREATE TABLE IF NOT EXISTS meta (\
+                 key TEXT PRIMARY KEY,\
+                 value TEXT NOT NULL\
+             );\
+             CREATE TABLE IF NOT EXISTS app_usage (\
+                 date TEXT NOT NULL,\
+                 app_id TEXT NOT NULL,\
+                 active_sec INTEGER NOT NULL,\
+                 PRIMARY KEY (date, app_id)\
+             );",
+        )?;
+        Ok(db)
+    }
+
+    fn last_error(&self) -> String {
+        unsafe { CStr::from_ptr(sqlite3_errmsg(self.handle)) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn exec_batch(&self, sql: &str) -> Result<(), String> {
+        let c_sql = CString::new(sql).map_err(|_| "invalid sql".to_string())?;
+        let mut errmsg: *mut c_char = ptr::null_mut();
+        let rc = unsafe {
+            sqlite3_exec(
+                self.handle,
+                c_sql.as_ptr(),
+                ptr::null(),
+                ptr::null_mut(),
+                &mut errmsg,
+            )
+        };
+        if rc != SQLITE_OK {
+            let msg = if errmsg.is_null() {
+                self.last_error()
+            } else {
+                let s = unsafe { CStr::from_ptr(errmsg) }
+                    .to_string_lossy()
+                    .into_owned();
+                unsafe { sqlite3_free(errmsg.cast()) };
+                s
+            };
+            return Err(msg);
+        }
+        Ok(())
+    }
+
+    fn prepare(&self, sql: &str) -> Result<Stmt, String> {
+        let c_sql = CString::new(sql).map_err(|_| "invalid sql".to_string())?;
+        let mut raw: *mut Sqlite3Stmt = ptr::null_mut();
+        let rc = unsafe {
+            sqlite3_prepare_v2(self.handle, c_sql.as_ptr(), -1, &mut raw, ptr::null_mut())
+        };
+        if rc != SQLITE_OK {
+            return Err(self.last_error());
+        }
+        Ok(Stmt { raw })
+    }
+
+    fn bind_text(&self, stmt: &Stmt, bind_index: c_int, value: &str) -> Result<(), String> {
+        let result_code = unsafe {
+            sqlite3_bind_text(
+                stmt.raw,
+                bind_index,
+                value.as_ptr().cast::<c_char>(),
+                value.len() as c_int,
+                SQLITE_TRANSIENT,
+            )
+        };
+        if result_code != SQLITE_OK {
+            return Err(self.last_error());
+        }
+        Ok(())
+    }
+
+    fn bind_i64(&self, stmt: &Stmt, bind_index: c_int, value: i64) -> Result<(), String> {
+        let result_code = unsafe { sqlite3_bind_int64(stmt.raw, bind_index, value) };
+        if result_code != SQLITE_OK {
+            return Err(self.last_error());
+        }
+        Ok(())
+    }
+
+    pub fn add_daily_usage(&self, date: &str, sec: u64) -> Result<(), String> {
+        if sec == 0 {
+            return Ok(());
+        }
+        let stmt = self.prepare(
+            "INSERT INTO daily_usage (date, active_sec) VALUES (?1, ?2) \
+             ON CONFLICT(date) DO UPDATE SET active_sec = active_sec + excluded.active_sec",
+        )?;
+        self.bind_text(&stmt, 1, date)?;
+        self.bind_i64(&stmt, 2, sec as i64)?;
+        let rc = unsafe { sqlite3_step(stmt.raw) };
+        if rc != SQLITE_DONE {
+            return Err(self.last_error());
+        }
+        Ok(())
+    }
+
+    pub fn get_daily_usage(&self, date: &str) -> Result<u64, String> {
+        let stmt = self.prepare("SELECT active_sec FROM daily_usage WHERE date = ?1")?;
+        self.bind_text(&stmt, 1, date)?;
+        let rc = unsafe { sqlite3_step(stmt.raw) };
+        match rc {
+            SQLITE_ROW => Ok(unsafe { sqlite3_column_int64(stmt.raw, 0) }.max(0) as u64),
+            SQLITE_DONE => Ok(0),
+            _ => Err(self.last_error()),
+        }
+    }
+
+    pub fn get_month_usage(&self, ym_prefix: &str) -> Result<u64, String> {
+        let stmt = self.prepare(
+            "SELECT COALESCE(SUM(active_sec), 0) FROM daily_usage WHERE date LIKE ?1",
+        )?;
+        let pattern = format!("{ym_prefix}-%");
+        self.bind_text(&stmt, 1, &pattern)?;
+        let rc = unsafe { sqlite3_step(stmt.raw) };
+        if rc == SQLITE_ROW {
+            Ok(unsafe { sqlite3_column_int64(stmt.raw, 0) }.max(0) as u64)
+        } else {
+            Err(self.last_error())
+        }
+    }
+
+    pub fn get_recent_days(&self, limit: usize) -> Result<Vec<(String, u64)>, String> {
+        let stmt = self.prepare(
+            "SELECT date, active_sec FROM daily_usage ORDER BY date DESC LIMIT ?1",
+        )?;
+        self.bind_i64(&stmt, 1, limit as i64)?;
+        let mut out = Vec::new();
+        loop {
+            let rc = unsafe { sqlite3_step(stmt.raw) };
+            match rc {
+                SQLITE_ROW => {
+                    let ptr = unsafe { sqlite3_column_text(stmt.raw, 0) };
+                    let date = if ptr.is_null() {
+                        String::new()
+                    } else {
+                        unsafe { CStr::from_ptr(ptr.cast::<c_char>()) }
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    let sec = unsafe { sqlite3_column_int64(stmt.raw, 1) }.max(0) as u64;
+                    out.push((date, sec));
+                }
+                SQLITE_DONE => break,
+                _ => return Err(self.last_error()),
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>, String> {
+        let stmt = self.prepare("SELECT value FROM meta WHERE key = ?1")?;
+        self.bind_text(&stmt, 1, key)?;
+        let rc = unsafe { sqlite3_step(stmt.raw) };
+        match rc {
+            SQLITE_ROW => {
+                let ptr = unsafe { sqlite3_column_text(stmt.raw, 0) };
+                if ptr.is_null() {
+                    Ok(None)
+                } else {
+                    Ok(Some(
+                        unsafe { CStr::from_ptr(ptr.cast::<c_char>()) }
+                            .to_string_lossy()
+                            .into_owned(),
+                    ))
+                }
+            }
+            SQLITE_DONE => Ok(None),
+            _ => Err(self.last_error()),
+        }
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), String> {
+        let stmt = self.prepare(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )?;
+        self.bind_text(&stmt, 1, key)?;
+        self.bind_text(&stmt, 2, value)?;
+        let rc = unsafe { sqlite3_step(stmt.raw) };
+        if rc != SQLITE_DONE {
+            return Err(self.last_error());
+        }
+        Ok(())
+    }
+
+    fn delete_where_date_op(&self, comparator: &str, date_arg: &str) -> Result<(), String> {
+        for table in ["daily_usage", "sessions", "app_usage"] {
+            let sql = format!("DELETE FROM {table} WHERE date {comparator} ?1");
+            let stmt = self.prepare(&sql)?;
+            self.bind_text(&stmt, 1, date_arg)?;
+            if unsafe { sqlite3_step(stmt.raw) } != SQLITE_DONE {
+                return Err(self.last_error());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reset_date(&self, date: &str) -> Result<(), String> {
+        self.delete_where_date_op("=", date)
+    }
+
+    pub fn reset_all(&self) -> Result<(), String> {
+        self.exec_batch("DELETE FROM daily_usage; DELETE FROM sessions; DELETE FROM app_usage;")
+    }
+
+    pub fn prune_older_than(&self, cutoff_date: &str) -> Result<(), String> {
+        self.delete_where_date_op("<", cutoff_date)
+    }
+
+    pub fn add_app_usage(&self, date: &str, app_id: &str, sec: u64) -> Result<(), String> {
+        if sec == 0 || app_id.is_empty() {
+            return Ok(());
+        }
+        let stmt = self.prepare(
+            "INSERT INTO app_usage (date, app_id, active_sec) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(date, app_id) DO UPDATE SET active_sec = active_sec + excluded.active_sec",
+        )?;
+        self.bind_text(&stmt, 1, date)?;
+        self.bind_text(&stmt, 2, app_id)?;
+        self.bind_i64(&stmt, 3, sec as i64)?;
+        let rc = unsafe { sqlite3_step(stmt.raw) };
+        if rc != SQLITE_DONE {
+            return Err(self.last_error());
+        }
+        Ok(())
+    }
+
+    pub fn get_apps_for_date(&self, date: &str) -> Result<Vec<(String, u64)>, String> {
+        let stmt = self.prepare(
+            "SELECT app_id, active_sec FROM app_usage WHERE date = ?1 \
+             ORDER BY active_sec DESC, app_id ASC",
+        )?;
+        self.bind_text(&stmt, 1, date)?;
+        let mut out = Vec::new();
+        loop {
+            let rc = unsafe { sqlite3_step(stmt.raw) };
+            match rc {
+                SQLITE_ROW => {
+                    let ptr = unsafe { sqlite3_column_text(stmt.raw, 0) };
+                    let app_id = if ptr.is_null() {
+                        String::new()
+                    } else {
+                        unsafe { CStr::from_ptr(ptr.cast::<c_char>()) }
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    let sec = unsafe { sqlite3_column_int64(stmt.raw, 1) }.max(0) as u64;
+                    out.push((app_id, sec));
+                }
+                SQLITE_DONE => break,
+                _ => return Err(self.last_error()),
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_db_path(name: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("omause_test_{name}_{nanos}.db"))
+    }
+
+    #[test]
+    fn daily_usage_and_monthly_sum() {
+        let path = temp_db_path("monthly");
+        let db = Db::open(&path).unwrap();
+        db.add_daily_usage("2026-12-01", 100).unwrap();
+        db.add_daily_usage("2026-12-01", 50).unwrap();
+        db.add_daily_usage("2026-12-15", 200).unwrap();
+        db.add_daily_usage("2026-11-30", 999).unwrap();
+
+        assert_eq!(db.get_daily_usage("2026-12-01").unwrap(), 150);
+        assert_eq!(db.get_month_usage("2026-12").unwrap(), 350);
+        assert_eq!(db.get_month_usage("2026-11").unwrap(), 999);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn prune_90_days() {
+        let path = temp_db_path("prune");
+        let db = Db::open(&path).unwrap();
+        db.add_daily_usage("2026-09-01", 10).unwrap();
+        db.add_daily_usage("2026-09-17", 20).unwrap();
+        db.add_daily_usage("2026-12-16", 30).unwrap();
+
+        db.prune_older_than("2026-09-17").unwrap();
+        assert_eq!(db.get_daily_usage("2026-09-01").unwrap(), 0);
+        assert_eq!(db.get_daily_usage("2026-09-17").unwrap(), 20);
+        assert_eq!(db.get_daily_usage("2026-12-16").unwrap(), 30);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn meta_and_reset() {
+        let path = temp_db_path("meta");
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.get_meta("paused").unwrap(), None);
+        db.set_meta("paused", "1").unwrap();
+        assert_eq!(db.get_meta("paused").unwrap().as_deref(), Some("1"));
+
+        db.add_daily_usage("2026-12-16", 120).unwrap();
+        db.reset_date("2026-12-16").unwrap();
+        assert_eq!(db.get_daily_usage("2026-12-16").unwrap(), 0);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn app_usage_upsert_sort_and_prune() {
+        let path = temp_db_path("app_usage");
+        let db = Db::open(&path).unwrap();
+        db.add_app_usage("2026-12-16", "firefox", 100).unwrap();
+        db.add_app_usage("2026-12-16", "ghostty", 200).unwrap();
+        db.add_app_usage("2026-12-16", "firefox", 150).unwrap();
+        db.add_app_usage("2026-12-16", "alacritty", 250).unwrap();
+        db.add_app_usage("2026-09-01", "old_app", 50).unwrap();
+
+        let apps = db.get_apps_for_date("2026-12-16").unwrap();
+        assert_eq!(
+            apps,
+            vec![
+                ("alacritty".to_string(), 250),
+                ("firefox".to_string(), 250),
+                ("ghostty".to_string(), 200),
+            ]
+        );
+
+        db.prune_older_than("2026-09-17").unwrap();
+        assert!(db.get_apps_for_date("2026-09-01").unwrap().is_empty());
+        assert_eq!(db.get_apps_for_date("2026-12-16").unwrap().len(), 3);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+}
