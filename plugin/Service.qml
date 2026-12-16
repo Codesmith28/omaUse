@@ -102,6 +102,9 @@ Item {
 
   onTrackingActiveChanged: sendTick()
   onActiveAppIdChanged: {
+    if (root.locked) {
+      root.checkLockState()
+    }
     if (trackingActive) {
       sendTick()
     }
@@ -116,6 +119,14 @@ Item {
     onIsIdleChanged: {
       root.checkLockState()
     }
+  }
+
+  Timer {
+    id: lockRecheckTimer
+    interval: 2000
+    repeat: true
+    running: root.locked
+    onTriggered: root.checkLockState()
   }
 
   Timer {
