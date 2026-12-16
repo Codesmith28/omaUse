@@ -722,11 +722,8 @@ BarWidget {
       adjustment: PopupAdjustment.Flip | PopupAdjustment.Slide
       edges: Edges.Top | Edges.Right
       gravity: Edges.Bottom | Edges.Right
-      rect.width: 1
-      rect.height: 1
       onAnchoring: {
-        anchor.rect.x = popup.width + Style.space(8)
-        anchor.rect.y = 0
+        anchor.rect = Qt.rect(-Style.space(8), 0, popup.width + Style.space(16), 1)
       }
     }
 
@@ -746,7 +743,9 @@ BarWidget {
 
       Text {
         id: infoBody
-        anchors.fill: parent
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
         anchors.margins: Style.spacing.popupPadding
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
