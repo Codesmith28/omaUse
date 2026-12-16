@@ -11,8 +11,10 @@ dev:
 	cp -r plugin/* $(PLUGIN_DIR)/
 	install -m 755 core/target/release/omause $(PLUGIN_DIR)/bin/omause
 	omarchy plugin validate $(PLUGIN_DIR)
-	omarchy-shell shell rescanPlugins || true
-	omarchy plugin enable $(PLUGIN_ID)
+	@if ! grep -q '"$(PLUGIN_ID)"' $(HOME)/.config/omarchy/shell.json 2>/dev/null; then \
+		omarchy-shell shell rescanPlugins || true; \
+		omarchy plugin enable $(PLUGIN_ID); \
+	fi
 	omarchy-shell shell reloadPlugins || true
 
 prod:
@@ -31,8 +33,10 @@ prod:
 	cp -r plugin/* $(PLUGIN_DIR)/; \
 	install -m 755 "$$TMPDIR/omause-linux-$$ARCH" $(PLUGIN_DIR)/bin/omause; \
 	omarchy plugin validate $(PLUGIN_DIR); \
-	omarchy-shell shell rescanPlugins || true; \
-	omarchy plugin enable $(PLUGIN_ID); \
+	if ! grep -q '"$(PLUGIN_ID)"' $(HOME)/.config/omarchy/shell.json 2>/dev/null; then \
+		omarchy-shell shell rescanPlugins || true; \
+		omarchy plugin enable $(PLUGIN_ID); \
+	fi; \
 	omarchy-shell shell reloadPlugins || true
 
 test:
