@@ -103,7 +103,7 @@ BarWidget {
   BarIconButton {
     id: button
     bar: root.bar
-    text: "󰔟"
+    text: "\uF252"
     labelText: ""
     tooltipText: root.tr("title", "omaUse") + " · " + root.formatDuration(root.todaySec)
 
