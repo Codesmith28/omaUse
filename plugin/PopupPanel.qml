@@ -15,10 +15,6 @@ Item {
 
   property bool infoOpen: false
   property bool showAllApps: false
-  property real popupHourglassAngle: 0
-  property int hourglassPhase: 0
-  readonly property var hourglassGlyphs: ["󰔠", "󰔟", "󰔞"]
-  readonly property string currentHourglassGlyph: hourglassGlyphs[Math.min(2, hourglassPhase)]
 
   property int hoveredDayIndex: -1
   property int selectedDayIndex: -1
@@ -32,9 +28,7 @@ Item {
   readonly property bool isOpen: host ? host.popupOpen : false
 
   onIsOpenChanged: {
-    if (isOpen) {
-      hourglassPhase = 0
-    } else {
+    if (!isOpen) {
       infoOpen = false
     }
   }
@@ -76,21 +70,6 @@ Item {
     return map[k] || String(raw || "")
   }
 
-  Timer {
-    id: hourglassTimer
-    running: panel.isOpen
-    interval: 1100
-    repeat: true
-    onTriggered: {
-      if (panel.hourglassPhase < 2) {
-        panel.hourglassPhase += 1
-      } else {
-        panel.hourglassPhase = 0
-        panel.popupHourglassAngle += 180
-      }
-    }
-  }
-
   PopupCard {
     id: popup
     open: panel.isOpen
@@ -111,18 +90,37 @@ Item {
         spacing: Style.space(6)
 
         Text {
+          id: headerHourglass
           Layout.alignment: Qt.AlignVCenter
           textFormat: Text.PlainText
-          text: panel.currentHourglassGlyph
+          text: "󰔟"
           font.family: Style.font.family
           font.pixelSize: Style.font.heading
           color: Commons.Color.accent
-          rotation: panel.popupHourglassAngle
           transformOrigin: Item.Center
 
-          Behavior on rotation {
+          SequentialAnimation {
+            running: panel.isOpen && Style.duration(1) > 0
+            loops: Animation.Infinite
+            onRunningChanged: if (!running) headerHourglass.rotation = 0
+
+            PauseAnimation { duration: 1100 }
             NumberAnimation {
-              duration: Style.duration(280)
+              target: headerHourglass
+              property: "rotation"
+              from: 0
+              to: 180
+              duration: Style.duration(360)
+              easing.type: Easing.Bezier
+              easing.bezierCurve: Style.easeOut
+            }
+            PauseAnimation { duration: 1100 }
+            NumberAnimation {
+              target: headerHourglass
+              property: "rotation"
+              from: 180
+              to: 360
+              duration: Style.duration(360)
               easing.type: Easing.Bezier
               easing.bezierCurve: Style.easeOut
             }
