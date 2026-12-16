@@ -22,6 +22,7 @@ BarWidget {
 
   property bool popupOpen: false
   property bool popupLoaded: false
+  property real barHourglassAngle: 0
 
   function close() {
     popupOpen = false
@@ -104,13 +105,22 @@ BarWidget {
     id: button
     bar: root.bar
     text: "\uF252"
+    textRotation: root.barHourglassAngle
     labelText: ""
     tooltipText: root.tr("title", "omaUse") + " · " + root.formatDuration(root.todaySec)
+
+    Behavior on textRotation {
+      NumberAnimation {
+        duration: Style.duration(360)
+        easing.type: Easing.InOutCubic
+      }
+    }
 
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.LeftButton) {
         root.popupLoaded = true
         root.popupOpen = !root.popupOpen
+        root.barHourglassAngle += 180
       }
     }
   }

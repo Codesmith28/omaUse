@@ -93,16 +93,16 @@ Item {
         Item {
           id: hourglassIcon
           Layout.alignment: Qt.AlignVCenter
-          implicitWidth: Style.font.heading + Style.space(2)
-          implicitHeight: Style.font.heading + Style.space(2)
+          implicitWidth: Style.space(16)
+          implicitHeight: Style.space(20)
           transformOrigin: Item.Center
 
           readonly property real w: width
           readonly property real h: height
           readonly property real cx: w * 0.5
           readonly property real cy: h * 0.5
-          readonly property real topY: h * 0.11
-          readonly property real botY: h * 0.89
+          readonly property real topY: 2
+          readonly property real botY: h - 2
           readonly property real halfBulb: (cy - topY)
           readonly property real topLevel: 1.0 - panel.sandProgress
           readonly property real botLevel: panel.sandProgress
@@ -116,11 +116,11 @@ Item {
               strokeWidth: 0
               strokeColor: "transparent"
               fillColor: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.9)
-              startX: hourglassIcon.cx - (hourglassIcon.w * 0.21) * hourglassIcon.topLevel
-              startY: hourglassIcon.cy - hourglassIcon.halfBulb * hourglassIcon.topLevel * 0.82
+              startX: hourglassIcon.cx - (hourglassIcon.w * 0.19) * hourglassIcon.topLevel
+              startY: hourglassIcon.cy - hourglassIcon.halfBulb * hourglassIcon.topLevel * 0.80
               PathLine {
-                x: hourglassIcon.cx + (hourglassIcon.w * 0.21) * hourglassIcon.topLevel
-                y: hourglassIcon.cy - hourglassIcon.halfBulb * hourglassIcon.topLevel * 0.82
+                x: hourglassIcon.cx + (hourglassIcon.w * 0.19) * hourglassIcon.topLevel
+                y: hourglassIcon.cy - hourglassIcon.halfBulb * hourglassIcon.topLevel * 0.80
               }
               PathLine { x: hourglassIcon.cx; y: hourglassIcon.cy }
             }
@@ -130,20 +130,20 @@ Item {
               strokeWidth: 0
               strokeColor: "transparent"
               fillColor: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.9)
-              startX: hourglassIcon.w * 0.28
+              startX: hourglassIcon.w * 0.26
               startY: hourglassIcon.botY - 1.0
-              PathLine { x: hourglassIcon.w * 0.72; y: hourglassIcon.botY - 1.0 }
+              PathLine { x: hourglassIcon.w * 0.74; y: hourglassIcon.botY - 1.0 }
               PathLine {
-                x: hourglassIcon.cx + (hourglassIcon.w * 0.22) * (1.0 - hourglassIcon.botLevel * 0.55)
-                y: (hourglassIcon.botY - 1.0) - hourglassIcon.halfBulb * hourglassIcon.botLevel * 0.75
+                x: hourglassIcon.cx + (hourglassIcon.w * 0.20) * (1.0 - hourglassIcon.botLevel * 0.55)
+                y: (hourglassIcon.botY - 1.0) - hourglassIcon.halfBulb * hourglassIcon.botLevel * 0.74
               }
               PathLine {
                 x: hourglassIcon.cx
-                y: (hourglassIcon.botY - 1.0) - hourglassIcon.halfBulb * hourglassIcon.botLevel * 0.88
+                y: (hourglassIcon.botY - 1.0) - hourglassIcon.halfBulb * hourglassIcon.botLevel * 0.86
               }
               PathLine {
-                x: hourglassIcon.cx - (hourglassIcon.w * 0.22) * (1.0 - hourglassIcon.botLevel * 0.55)
-                y: (hourglassIcon.botY - 1.0) - hourglassIcon.halfBulb * hourglassIcon.botLevel * 0.75
+                x: hourglassIcon.cx - (hourglassIcon.w * 0.20) * (1.0 - hourglassIcon.botLevel * 0.55)
+                y: (hourglassIcon.botY - 1.0) - hourglassIcon.halfBulb * hourglassIcon.botLevel * 0.74
               }
             }
 
@@ -156,83 +156,83 @@ Item {
               startY: hourglassIcon.cy
               PathLine {
                 x: hourglassIcon.cx
-                y: (hourglassIcon.botY - 1.0) - hourglassIcon.halfBulb * hourglassIcon.botLevel * 0.85
+                y: (hourglassIcon.botY - 1.0) - hourglassIcon.halfBulb * hourglassIcon.botLevel * 0.84
               }
             }
 
             // Curved glass silhouette (left wall)
             ShapePath {
-              strokeWidth: 1.7
+              strokeWidth: 1.35
               strokeColor: Commons.Color.accent
               fillColor: "transparent"
               capStyle: ShapePath.RoundCap
               joinStyle: ShapePath.RoundJoin
-              startX: hourglassIcon.w * 0.24
+              startX: hourglassIcon.w * 0.20
               startY: hourglassIcon.topY
               PathCubic {
-                control1X: hourglassIcon.w * 0.24
+                control1X: hourglassIcon.w * 0.20
                 control1Y: hourglassIcon.topY + hourglassIcon.halfBulb * 0.45
-                control2X: hourglassIcon.cx - hourglassIcon.w * 0.08
+                control2X: hourglassIcon.cx - 1.2
                 control2Y: hourglassIcon.cy - hourglassIcon.halfBulb * 0.20
-                x: hourglassIcon.cx - hourglassIcon.w * 0.04
+                x: hourglassIcon.cx - 0.8
                 y: hourglassIcon.cy
               }
               PathCubic {
-                control1X: hourglassIcon.cx - hourglassIcon.w * 0.08
+                control1X: hourglassIcon.cx - 1.2
                 control1Y: hourglassIcon.cy + hourglassIcon.halfBulb * 0.20
-                control2X: hourglassIcon.w * 0.24
+                control2X: hourglassIcon.w * 0.20
                 control2Y: hourglassIcon.botY - hourglassIcon.halfBulb * 0.45
-                x: hourglassIcon.w * 0.24
+                x: hourglassIcon.w * 0.20
                 y: hourglassIcon.botY
               }
             }
 
             // Curved glass silhouette (right wall)
             ShapePath {
-              strokeWidth: 1.7
+              strokeWidth: 1.35
               strokeColor: Commons.Color.accent
               fillColor: "transparent"
               capStyle: ShapePath.RoundCap
               joinStyle: ShapePath.RoundJoin
-              startX: hourglassIcon.w * 0.76
+              startX: hourglassIcon.w * 0.80
               startY: hourglassIcon.topY
               PathCubic {
-                control1X: hourglassIcon.w * 0.76
+                control1X: hourglassIcon.w * 0.80
                 control1Y: hourglassIcon.topY + hourglassIcon.halfBulb * 0.45
-                control2X: hourglassIcon.cx + hourglassIcon.w * 0.08
+                control2X: hourglassIcon.cx + 1.2
                 control2Y: hourglassIcon.cy - hourglassIcon.halfBulb * 0.20
-                x: hourglassIcon.cx + hourglassIcon.w * 0.04
+                x: hourglassIcon.cx + 0.8
                 y: hourglassIcon.cy
               }
               PathCubic {
-                control1X: hourglassIcon.cx + hourglassIcon.w * 0.08
+                control1X: hourglassIcon.cx + 1.2
                 control1Y: hourglassIcon.cy + hourglassIcon.halfBulb * 0.20
-                control2X: hourglassIcon.w * 0.76
+                control2X: hourglassIcon.w * 0.80
                 control2Y: hourglassIcon.botY - hourglassIcon.halfBulb * 0.45
-                x: hourglassIcon.w * 0.76
+                x: hourglassIcon.w * 0.80
                 y: hourglassIcon.botY
               }
             }
 
             // Top & bottom rounded caps
             ShapePath {
-              strokeWidth: 2.2
+              strokeWidth: 1.9
               strokeColor: Commons.Color.accent
               fillColor: "transparent"
               capStyle: ShapePath.RoundCap
-              startX: hourglassIcon.w * 0.14
+              startX: hourglassIcon.w * 0.12
               startY: hourglassIcon.topY
-              PathLine { x: hourglassIcon.w * 0.86; y: hourglassIcon.topY }
+              PathLine { x: hourglassIcon.w * 0.88; y: hourglassIcon.topY }
             }
 
             ShapePath {
-              strokeWidth: 2.2
+              strokeWidth: 1.9
               strokeColor: Commons.Color.accent
               fillColor: "transparent"
               capStyle: ShapePath.RoundCap
-              startX: hourglassIcon.w * 0.14
+              startX: hourglassIcon.w * 0.12
               startY: hourglassIcon.botY
-              PathLine { x: hourglassIcon.w * 0.86; y: hourglassIcon.botY }
+              PathLine { x: hourglassIcon.w * 0.88; y: hourglassIcon.botY }
             }
           }
 
@@ -274,7 +274,9 @@ Item {
         }
 
         Text {
+          id: titleText
           Layout.alignment: Qt.AlignVCenter
+          verticalAlignment: Text.AlignVCenter
           textFormat: Text.PlainText
           text: panel.tr("title", "omaUse")
           font.family: Style.font.family
@@ -314,6 +316,7 @@ Item {
 
         Text {
           Layout.alignment: Qt.AlignVCenter
+          verticalAlignment: Text.AlignVCenter
           textFormat: Text.PlainText
           text: panel.formatDuration(panel.todaySec)
           font.family: Style.font.family
