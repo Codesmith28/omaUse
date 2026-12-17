@@ -27,12 +27,19 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
           if [ "${{ matrix.arch }}" = "aarch64" ]; then
+            sudo sed -i -E 's/^deb (https?:)/deb [arch=amd64] \1/' /etc/apt/sources.list
+            sudo rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+            printf '%s\n' \
+              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main universe' \
+              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-updates main universe' \
+              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-security main universe' \
+              | sudo tee /etc/apt/sources.list.d/arm64.list >/dev/null
             sudo dpkg --add-architecture arm64
             sudo apt-get update
             sudo apt-get install -y gcc-aarch64-linux-gnu libsqlite3-dev:arm64
           else
+            sudo apt-get update
             sudo apt-get install -y libsqlite3-dev
           fi
 
