@@ -28,7 +28,7 @@ jobs:
       - name: Install dependencies
         run: |
           if [ "${{ matrix.arch }}" = "aarch64" ]; then
-            sudo sed -i -E 's/^deb (https?:)/deb [arch=amd64] \1/' /etc/apt/sources.list
+            sudo sed -i -E 's/^deb (mirror\+file:|https?:)/deb [arch=amd64] \1/' /etc/apt/sources.list
             sudo rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
             printf '%s\n' \
               'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main universe' \
