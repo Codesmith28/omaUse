@@ -3,7 +3,7 @@
   "id": "codesmith28.omause",
   "name": "omaUse",
   "author": "codesmith28",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Screen time tracker and app usage monitor for Omarchy.",
   "kinds": ["service", "bar-widget"],
   "entryPoints": {
