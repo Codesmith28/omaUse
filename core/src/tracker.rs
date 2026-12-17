@@ -1,34 +1,11 @@
-use std::ffi::{c_char, c_int, c_long};
-use std::mem::MaybeUninit;
-
-const _: () = assert!(std::mem::size_of::<c_long>() == 8);
+use std::env;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 const MIN_EPOCH_SEC: i64 = 0;
 const MAX_EPOCH_SEC: i64 = 4_102_444_800; // 2100-01-01T00:00:00Z
-
-/// POSIX `struct tm` layout for `localtime_r` and `mktime` FFI.
-/// Rust `std` only exposes UTC epoch seconds; POSIX `libc` handles local
-/// timezone offsets and DST transitions without external `chrono`/`time` crates.
-#[repr(C)]
-struct LocalCalendarTime {
-    seconds: c_int,
-    minutes: c_int,
-    hours: c_int,
-    day_of_month: c_int,
-    month_zero_based: c_int,
-    years_since_1900: c_int,
-    day_of_week_sunday_zero: c_int,
-    day_of_year: c_int,
-    is_dst: c_int,
-    utc_offset_sec: c_long,
-    timezone_abbr: *const c_char,
-}
-
-unsafe extern "C" {
-    fn localtime_r(time_ptr: *const i64, result: *mut LocalCalendarTime) -> *mut LocalCalendarTime;
-    fn mktime(calendar_time: *mut LocalCalendarTime) -> i64;
-}
-
+const MAX_TZIF_BYTES: usize = 256 * 1024;
 const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 pub const MAX_TICK_GAP_SEC: i64 = 90;
 
@@ -43,60 +20,253 @@ pub fn clamp_epoch(timestamp_sec: i64) -> i64 {
     timestamp_sec.clamp(MIN_EPOCH_SEC, MAX_EPOCH_SEC)
 }
 
-fn to_local_calendar(timestamp_sec: i64) -> Result<LocalCalendarTime, String> {
-    let clamped = clamp_epoch(timestamp_sec);
-    let mut calendar = MaybeUninit::<LocalCalendarTime>::uninit();
-    let ptr = unsafe { localtime_r(&clamped, calendar.as_mut_ptr()) };
-    if ptr.is_null() {
-        return Err(format!("localtime_r failed for timestamp_sec={clamped}"));
-    }
-    Ok(unsafe { calendar.assume_init() })
+#[derive(Debug, Clone)]
+pub struct TimeZone {
+    transitions: Vec<(i64, i32)>,
+    initial_offset_sec: i32,
 }
 
-pub fn local_date(timestamp_sec: i64) -> Result<LocalDate, String> {
-    let calendar = to_local_calendar(timestamp_sec)?;
-    let year = calendar.years_since_1900 + 1900;
-    let month = calendar.month_zero_based + 1;
-    let day = calendar.day_of_month;
-    let weekday_index = ((calendar.day_of_week_sunday_zero + 6) % 7) as usize;
-    Ok(LocalDate {
+impl TimeZone {
+    pub fn fixed(offset_sec: i32) -> Self {
+        Self {
+            transitions: Vec::new(),
+            initial_offset_sec: offset_sec,
+        }
+    }
+
+    pub fn system(fallback_offset_sec: i32) -> Self {
+        if let Ok(tz_env) = env::var("TZ") {
+            let trimmed = tz_env.trim();
+            if !trimmed.is_empty() {
+                let candidate = if trimmed.starts_with('/') {
+                    Path::new(trimmed).to_path_buf()
+                } else {
+                    Path::new("/usr/share/zoneinfo").join(trimmed)
+                };
+                if let Some(tz) = Self::from_file(&candidate, fallback_offset_sec) {
+                    return tz;
+                }
+            }
+        }
+        Self::from_file(Path::new("/etc/localtime"), fallback_offset_sec)
+            .unwrap_or_else(|| Self::fixed(fallback_offset_sec))
+    }
+
+    fn from_file(path: &Path, fallback_offset_sec: i32) -> Option<Self> {
+        let file = File::open(path).ok()?;
+        let mut buf = Vec::new();
+        file.take((MAX_TZIF_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .ok()?;
+        if buf.len() > MAX_TZIF_BYTES {
+            return None;
+        }
+        Self::parse_tzif(&buf, fallback_offset_sec)
+    }
+
+    pub fn parse_tzif(data: &[u8], fallback_offset_sec: i32) -> Option<Self> {
+        if data.len() < 44 || &data[0..4] != b"TZif" {
+            return None;
+        }
+        let version = data[4];
+        let v1_counts = Self::read_header_counts(data, 0)?;
+
+        if version >= b'2' {
+            let v1_body_len = v1_counts.0 * 4
+                + v1_counts.1 * 4
+                + v1_counts.2 * 8
+                + v1_counts.3 * 5
+                + v1_counts.4 * 6
+                + v1_counts.5;
+            let v2_offset = 44usize.checked_add(v1_body_len)?;
+            if data.len() >= v2_offset + 44 && &data[v2_offset..v2_offset + 4] == b"TZif" {
+                if let Some(tz) = Self::parse_block(data, v2_offset, true, fallback_offset_sec) {
+                    return Some(tz);
+                }
+            }
+        }
+
+        Self::parse_block(data, 0, false, fallback_offset_sec)
+    }
+
+    fn read_header_counts(
+        data: &[u8],
+        offset: usize,
+    ) -> Option<(usize, usize, usize, usize, usize, usize)> {
+        let header = data.get(offset..offset + 44)?;
+        let read_u32 = |idx: usize| -> usize {
+            let start = 20 + idx * 4;
+            u32::from_be_bytes([
+                header[start],
+                header[start + 1],
+                header[start + 2],
+                header[start + 3],
+            ]) as usize
+        };
+        Some((
+            read_u32(0), // ttisutcnt
+            read_u32(1), // ttisstdcnt
+            read_u32(2), // leapcnt
+            read_u32(3), // timecnt
+            read_u32(4), // typecnt
+            read_u32(5), // charcnt
+        ))
+    }
+
+    fn parse_block(
+        data: &[u8],
+        header_offset: usize,
+        is_64bit: bool,
+        fallback_offset_sec: i32,
+    ) -> Option<Self> {
+        let (_ttisutcnt, _ttisstdcnt, _leapcnt, timecnt, typecnt, _charcnt) =
+            Self::read_header_counts(data, header_offset)?;
+        if typecnt == 0 {
+            return None;
+        }
+
+        let time_size = if is_64bit { 8 } else { 4 };
+        let times_start = header_offset + 44;
+        let types_start = times_start.checked_add(timecnt.checked_mul(time_size)?)?;
+        let ttinfo_start = types_start.checked_add(timecnt)?;
+        let ttinfo_end = ttinfo_start.checked_add(typecnt.checked_mul(6)?)?;
+        if data.len() < ttinfo_end {
+            return None;
+        }
+
+        let mut type_offsets = Vec::with_capacity(typecnt);
+        for i in 0..typecnt {
+            let base = ttinfo_start + i * 6;
+            let utoff = i32::from_be_bytes([
+                data[base],
+                data[base + 1],
+                data[base + 2],
+                data[base + 3],
+            ]);
+            type_offsets.push(utoff);
+        }
+
+        let initial_offset_sec = *type_offsets.first().unwrap_or(&fallback_offset_sec);
+        let mut transitions = Vec::with_capacity(timecnt);
+        for i in 0..timecnt {
+            let t_base = times_start + i * time_size;
+            let ts = if is_64bit {
+                i64::from_be_bytes([
+                    data[t_base],
+                    data[t_base + 1],
+                    data[t_base + 2],
+                    data[t_base + 3],
+                    data[t_base + 4],
+                    data[t_base + 5],
+                    data[t_base + 6],
+                    data[t_base + 7],
+                ])
+            } else {
+                i64::from(i32::from_be_bytes([
+                    data[t_base],
+                    data[t_base + 1],
+                    data[t_base + 2],
+                    data[t_base + 3],
+                ]))
+            };
+            let type_idx = data[types_start + i] as usize;
+            let offset_sec = *type_offsets.get(type_idx).unwrap_or(&initial_offset_sec);
+            transitions.push((ts, offset_sec));
+        }
+        transitions.sort_unstable_by_key(|&(ts, _)| ts);
+
+        Some(Self {
+            transitions,
+            initial_offset_sec,
+        })
+    }
+
+    pub fn offset_at(&self, utc_ts: i64) -> i32 {
+        let idx = self.transitions.partition_point(|&(t, _)| t <= utc_ts);
+        if idx == 0 {
+            self.initial_offset_sec
+        } else {
+            self.transitions[idx - 1].1
+        }
+    }
+}
+
+/// Howard Hinnant's Gregorian civil-from-days algorithm (days since 1970-01-01).
+pub fn civil_from_days(days_since_epoch: i64) -> (i32, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
+    (year, m as u32, d as u32)
+}
+
+/// Howard Hinnant's Gregorian days-from-civil algorithm (days since 1970-01-01).
+pub fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+pub fn local_date_with_tz(timestamp_sec: i64, tz: &TimeZone) -> Option<LocalDate> {
+    let clamped = clamp_epoch(timestamp_sec);
+    let local_sec = clamped + i64::from(tz.offset_at(clamped));
+    let days = local_sec.div_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let weekday_index = (days + 3).rem_euclid(7) as usize;
+    Some(LocalDate {
         key: format!("{year:04}-{month:02}-{day:02}"),
         year_month: format!("{year:04}-{month:02}"),
         label: WEEKDAYS[weekday_index],
     })
 }
 
-pub fn local_date_offset(timestamp_sec: i64, days_offset: i32) -> Result<LocalDate, String> {
-    let mut calendar = to_local_calendar(timestamp_sec)?;
-    calendar.hours = 12;
-    calendar.minutes = 0;
-    calendar.seconds = 0;
-    calendar.day_of_month += days_offset;
-    calendar.is_dst = -1;
-    let normalized_ts = unsafe { mktime(&mut calendar) };
-    if normalized_ts == -1 {
-        return Err("mktime failed in local_date_offset".to_string());
-    }
-    local_date(normalized_ts)
+pub fn local_date_offset_with_tz(
+    timestamp_sec: i64,
+    days_offset: i32,
+    tz: &TimeZone,
+) -> Option<LocalDate> {
+    let clamped = clamp_epoch(timestamp_sec);
+    let local_sec = clamped + i64::from(tz.offset_at(clamped));
+    let days = local_sec.div_euclid(86_400) + i64::from(days_offset);
+    let (year, month, day) = civil_from_days(days);
+    let weekday_index = (days + 3).rem_euclid(7) as usize;
+    Some(LocalDate {
+        key: format!("{year:04}-{month:02}-{day:02}"),
+        year_month: format!("{year:04}-{month:02}"),
+        label: WEEKDAYS[weekday_index],
+    })
 }
 
-pub fn next_local_midnight(timestamp_sec: i64) -> Result<i64, String> {
-    let mut calendar = to_local_calendar(timestamp_sec)?;
-    calendar.hours = 0;
-    calendar.minutes = 0;
-    calendar.seconds = 0;
-    calendar.day_of_month += 1;
-    calendar.is_dst = -1;
-    let midnight = unsafe { mktime(&mut calendar) };
-    if midnight == -1 {
-        return Err("mktime failed in next_local_midnight".to_string());
-    }
-    Ok(midnight)
+pub fn next_local_midnight_with_tz(timestamp_sec: i64, tz: &TimeZone) -> Option<i64> {
+    let clamped = clamp_epoch(timestamp_sec);
+    let offset = i64::from(tz.offset_at(clamped));
+    let local_sec = clamped + offset;
+    let days = local_sec.div_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let next_days = days_from_civil(year, month, day) + 1;
+    let utc_guess = next_days * 86_400 - offset;
+    let refined_offset = i64::from(tz.offset_at(utc_guess));
+    Some(next_days * 86_400 - refined_offset)
 }
 
 /// Splits an active span `[start_ts, end_ts]` across local midnight boundaries.
 /// Discards clock jumps `<= 0` or `> MAX_TICK_GAP_SEC` (90s) for suspend/sleep protection.
-pub fn credit_elapsed(start_ts: i64, end_ts: i64) -> Result<Vec<(String, u64)>, String> {
+pub fn credit_elapsed_with_tz(
+    start_ts: i64,
+    end_ts: i64,
+    tz: &TimeZone,
+) -> Result<Vec<(String, u64)>, String> {
     let start_clamped = clamp_epoch(start_ts);
     let end_clamped = clamp_epoch(end_ts);
     let delta = end_clamped - start_clamped;
@@ -107,8 +277,11 @@ pub fn credit_elapsed(start_ts: i64, end_ts: i64) -> Result<Vec<(String, u64)>, 
     let mut out = Vec::new();
     let mut cursor_ts = start_clamped;
     while cursor_ts < end_clamped {
-        let date = local_date(cursor_ts)?.key;
-        let midnight = next_local_midnight(cursor_ts)?;
+        let date = local_date_with_tz(cursor_ts, tz)
+            .ok_or_else(|| "local_date_with_tz failed".to_string())?
+            .key;
+        let midnight = next_local_midnight_with_tz(cursor_ts, tz)
+            .ok_or_else(|| "next_local_midnight_with_tz failed".to_string())?;
         let segment_end_ts = if midnight < end_clamped && midnight > cursor_ts {
             midnight
         } else {
@@ -174,10 +347,15 @@ pub struct WeekDayDate {
 
 /// Returns the 7 days of the calendar week containing `now_ts`,
 /// starting on `week_start` (Qt DayOfWeek `1..=7`, `1=Mo .. 7=Su`, default `1`).
-pub fn current_week_dates(now_ts: i64, week_start: u8) -> Result<Vec<WeekDayDate>, String> {
+pub fn current_week_dates_with_tz(
+    now_ts: i64,
+    week_start: u8,
+    tz: &TimeZone,
+) -> Result<Vec<WeekDayDate>, String> {
     let clamped = clamp_epoch(now_ts);
-    let calendar = to_local_calendar(clamped)?;
-    let today_dow = ((calendar.day_of_week_sunday_zero + 6) % 7) + 1; // 1=Mo..7=Su
+    let local_sec = clamped + i64::from(tz.offset_at(clamped));
+    let days = local_sec.div_euclid(86_400);
+    let today_dow = ((days + 3).rem_euclid(7) as i32) + 1; // 1=Mo..7=Su
     let start_dow = if (1..=7).contains(&week_start) {
         week_start as i32
     } else {
@@ -188,7 +366,8 @@ pub fn current_week_dates(now_ts: i64, week_start: u8) -> Result<Vec<WeekDayDate
     let mut out = Vec::with_capacity(7);
     for day_offset_in_week in 0..7 {
         let offset = day_offset_in_week - days_since_start;
-        let day_entry = local_date_offset(clamped, offset)?;
+        let day_entry = local_date_offset_with_tz(clamped, offset, tz)
+            .ok_or_else(|| "local_date_offset_with_tz failed".to_string())?;
         out.push(WeekDayDate {
             date: day_entry.key,
             label: day_entry.label,
@@ -207,24 +386,28 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    pub fn new(now_ts: i64) -> Result<Self, String> {
+    pub fn new_with_tz(now_ts: i64, tz: &TimeZone) -> Result<Self, String> {
         let clamped = clamp_epoch(now_ts);
+        let date_key = local_date_with_tz(clamped, tz)
+            .ok_or_else(|| "local_date_with_tz failed".to_string())?
+            .key;
         Ok(Self {
             last_ts: None,
             last_active: false,
             last_app: None,
-            last_date: local_date(clamped)?.key,
+            last_date: date_key,
         })
     }
 
     /// Processes a tick and returns `(credited_spans, attributed_app)`.
     /// Credits `[prev_ts, timestamp_sec]` to `self.last_app` when `self.last_active && is_active`.
-    pub fn on_tick(
+    pub fn on_tick_with_tz(
         &mut self,
         active: bool,
         locked: bool,
         app: Option<&str>,
         timestamp_sec: i64,
+        tz: &TimeZone,
     ) -> Result<(Vec<(String, u64)>, Option<String>), String> {
         let clamped = clamp_epoch(timestamp_sec);
         let is_active = active && !locked;
@@ -233,7 +416,7 @@ impl Tracker {
 
         if let Some(prev_ts) = self.last_ts {
             if self.last_active && is_active {
-                credited = credit_elapsed(prev_ts, clamped)?;
+                credited = credit_elapsed_with_tz(prev_ts, clamped, tz)?;
                 if !credited.is_empty() {
                     attributed_app = self.last_app.clone();
                 }
@@ -247,7 +430,9 @@ impl Tracker {
         } else {
             None
         };
-        self.last_date = local_date(clamped)?.key;
+        self.last_date = local_date_with_tz(clamped, tz)
+            .ok_or_else(|| "local_date_with_tz failed".to_string())?
+            .key;
 
         Ok((credited, attributed_app))
     }
@@ -258,62 +443,125 @@ mod tests {
     use super::*;
 
     #[test]
+    fn civil_roundtrip_and_leap_years() {
+        for (y, m, d) in [(1970, 1, 1), (2000, 2, 29), (2024, 2, 29), (1900, 3, 1), (2026, 12, 16)] {
+            let days = days_from_civil(y, m, d);
+            assert_eq!(civil_from_days(days), (y, m, d));
+        }
+    }
+
+    #[test]
+    fn synthetic_tzif_v2_dst_midnight() {
+        // Build a minimal TZif v2 with 1 v1 transition (dummy) and 1 v2 transition at 1_700_000_000 (+3600 -> +7200)
+        let mut data = Vec::new();
+        // v1 header: timecnt=0, typecnt=1
+        data.extend_from_slice(b"TZif2");
+        data.extend_from_slice(&[0u8; 15]);
+        for count in [0u32, 0, 0, 0, 1, 1] {
+            data.extend_from_slice(&count.to_be_bytes());
+        }
+        // v1 ttinfo (6 bytes) + char (1 byte)
+        data.extend_from_slice(&3600i32.to_be_bytes());
+        data.extend_from_slice(&[0, 0, 0]);
+
+        // v2 header: timecnt=1, typecnt=2
+        data.extend_from_slice(b"TZif2");
+        data.extend_from_slice(&[0u8; 15]);
+        for count in [0u32, 0, 0, 1, 2, 1] {
+            data.extend_from_slice(&count.to_be_bytes());
+        }
+        // v2 transition time (8 bytes)
+        data.extend_from_slice(&1_700_000_000i64.to_be_bytes());
+        // v2 type index (1 byte)
+        data.push(1);
+        // v2 ttinfo[0]: +3600
+        data.extend_from_slice(&3600i32.to_be_bytes());
+        data.extend_from_slice(&[0, 0]);
+        // v2 ttinfo[1]: +7200
+        data.extend_from_slice(&7200i32.to_be_bytes());
+        data.extend_from_slice(&[1, 0]);
+        // v2 char
+        data.push(0);
+
+        let tz = TimeZone::parse_tzif(&data, 0).unwrap();
+        assert_eq!(tz.offset_at(1_699_999_999), 3600);
+        assert_eq!(tz.offset_at(1_700_000_000), 7200);
+    }
+
+    #[test]
+    fn system_timezone_parses_without_panic() {
+        let tz = TimeZone::system(0);
+        let d = local_date_with_tz(1_797_431_400, &tz).unwrap();
+        assert_eq!(d.key.len(), 10);
+    }
+
+    #[test]
     fn suspend_gap_clamped() {
+        let tz = TimeZone::fixed(0);
         let start = 1_797_431_400;
-        let d = local_date(start).unwrap().key;
-        assert_eq!(credit_elapsed(start, start + 60).unwrap(), vec![(d.clone(), 60)]);
-        assert_eq!(credit_elapsed(start, start + 90).unwrap(), vec![(d, 90)]);
-        assert!(credit_elapsed(start, start + 91).unwrap().is_empty());
-        assert!(credit_elapsed(start, start - 5).unwrap().is_empty());
+        let d = local_date_with_tz(start, &tz).unwrap().key;
+        assert_eq!(
+            credit_elapsed_with_tz(start, start + 60, &tz).unwrap(),
+            vec![(d.clone(), 60)]
+        );
+        assert_eq!(
+            credit_elapsed_with_tz(start, start + 90, &tz).unwrap(),
+            vec![(d, 90)]
+        );
+        assert!(credit_elapsed_with_tz(start, start + 91, &tz).unwrap().is_empty());
+        assert!(credit_elapsed_with_tz(start, start - 5, &tz).unwrap().is_empty());
     }
 
     #[test]
     fn midnight_split() {
+        let tz = TimeZone::fixed(19_800); // +05:30
         let base = 1_797_431_400;
-        let midnight = next_local_midnight(base).unwrap();
+        let midnight = next_local_midnight_with_tz(base, &tz).unwrap();
         let start = midnight - 30;
         let end = midnight + 30;
-        let spans = credit_elapsed(start, end).unwrap();
+        let spans = credit_elapsed_with_tz(start, end, &tz).unwrap();
         assert_eq!(spans.len(), 2);
-        assert_eq!(spans[0].0, local_date(start).unwrap().key);
+        assert_eq!(spans[0].0, local_date_with_tz(start, &tz).unwrap().key);
         assert_eq!(spans[0].1, 30);
-        assert_eq!(spans[1].0, local_date(end).unwrap().key);
+        assert_eq!(spans[1].0, local_date_with_tz(end, &tz).unwrap().key);
         assert_eq!(spans[1].1, 30);
     }
 
     #[test]
     fn last_app_attribution_on_app_switch() {
+        let tz = TimeZone::fixed(0);
         let t0 = 1_797_431_400;
-        let mut tracker = Tracker::new(t0).unwrap();
+        let mut tracker = Tracker::new_with_tz(t0, &tz).unwrap();
 
-        let (c1, a1) = tracker.on_tick(true, false, Some("firefox"), t0).unwrap();
+        let (c1, a1) = tracker.on_tick_with_tz(true, false, Some("firefox"), t0, &tz).unwrap();
         assert!(c1.is_empty());
         assert_eq!(a1, None);
 
-        let (c2, a2) = tracker.on_tick(true, false, Some("ghostty"), t0 + 45).unwrap();
-        assert_eq!(c2, vec![(local_date(t0).unwrap().key, 45)]);
+        let (c2, a2) = tracker.on_tick_with_tz(true, false, Some("ghostty"), t0 + 45, &tz).unwrap();
+        assert_eq!(c2, vec![(local_date_with_tz(t0, &tz).unwrap().key, 45)]);
         assert_eq!(a2.as_deref(), Some("firefox"));
 
-        let (c3, a3) = tracker.on_tick(true, false, Some("ghostty"), t0 + 105).unwrap();
-        assert_eq!(c3, vec![(local_date(t0).unwrap().key, 60)]);
+        let (c3, a3) = tracker.on_tick_with_tz(true, false, Some("ghostty"), t0 + 105, &tz).unwrap();
+        assert_eq!(c3, vec![(local_date_with_tz(t0, &tz).unwrap().key, 60)]);
         assert_eq!(a3.as_deref(), Some("ghostty"));
     }
 
     #[test]
     fn empty_or_none_app_attributes_to_desktop() {
+        let tz = TimeZone::fixed(0);
         let t0 = 1_797_431_400;
-        let mut tracker = Tracker::new(t0).unwrap();
+        let mut tracker = Tracker::new_with_tz(t0, &tz).unwrap();
 
-        let (c1, a1) = tracker.on_tick(true, false, None, t0).unwrap();
+        let (c1, a1) = tracker.on_tick_with_tz(true, false, None, t0, &tz).unwrap();
         assert!(c1.is_empty());
         assert_eq!(a1, None);
 
-        let (c2, a2) = tracker.on_tick(true, false, Some(""), t0 + 30).unwrap();
-        assert_eq!(c2, vec![(local_date(t0).unwrap().key, 30)]);
+        let (c2, a2) = tracker.on_tick_with_tz(true, false, Some(""), t0 + 30, &tz).unwrap();
+        assert_eq!(c2, vec![(local_date_with_tz(t0, &tz).unwrap().key, 30)]);
         assert_eq!(a2.as_deref(), Some("desktop"));
 
-        let (c3, a3) = tracker.on_tick(true, false, Some("firefox"), t0 + 60).unwrap();
-        assert_eq!(c3, vec![(local_date(t0).unwrap().key, 30)]);
+        let (c3, a3) = tracker.on_tick_with_tz(true, false, Some("firefox"), t0 + 60, &tz).unwrap();
+        assert_eq!(c3, vec![(local_date_with_tz(t0, &tz).unwrap().key, 30)]);
         assert_eq!(a3.as_deref(), Some("desktop"));
     }
 
@@ -327,8 +575,9 @@ mod tests {
 
     #[test]
     fn calendar_week_mon_and_sun() {
+        let tz = TimeZone::fixed(0);
         let wed = 1_797_431_400;
-        let mon_week = current_week_dates(wed, 1).unwrap();
+        let mon_week = current_week_dates_with_tz(wed, 1, &tz).unwrap();
         assert_eq!(mon_week.len(), 7);
         assert_eq!(mon_week[0].label, "Mo");
         assert_eq!(mon_week[6].label, "Su");
@@ -337,7 +586,7 @@ mod tests {
         assert!(mon_week[3].is_future);
         assert!(mon_week[6].is_future);
 
-        let sun_week = current_week_dates(wed, 7).unwrap();
+        let sun_week = current_week_dates_with_tz(wed, 7, &tz).unwrap();
         assert_eq!(sun_week.len(), 7);
         assert_eq!(sun_week[0].label, "Su");
         assert_eq!(sun_week[6].label, "Sa");
@@ -349,12 +598,13 @@ mod tests {
 
     #[test]
     fn extreme_timestamps_clamp_without_panicking() {
-        assert!(local_date(i64::MIN).is_ok());
-        assert!(local_date(i64::MAX).is_ok());
-        assert!(local_date_offset(i64::MIN, -7).is_ok());
-        assert!(local_date_offset(i64::MAX, 7).is_ok());
-        assert!(credit_elapsed(i64::MIN, i64::MIN + 30).unwrap().len() <= 1);
-        let mut tracker = Tracker::new(i64::MIN).unwrap();
-        assert!(tracker.on_tick(true, false, Some("app"), i64::MAX).is_ok());
+        let tz = TimeZone::fixed(0);
+        assert!(local_date_with_tz(i64::MIN, &tz).is_some());
+        assert!(local_date_with_tz(i64::MAX, &tz).is_some());
+        assert!(local_date_offset_with_tz(i64::MIN, -7, &tz).is_some());
+        assert!(local_date_offset_with_tz(i64::MAX, 7, &tz).is_some());
+        assert!(credit_elapsed_with_tz(i64::MIN, i64::MIN + 30, &tz).unwrap().len() <= 1);
+        let mut tracker = Tracker::new_with_tz(i64::MIN, &tz).unwrap();
+        assert!(tracker.on_tick_with_tz(true, false, Some("app"), i64::MAX, &tz).is_ok());
     }
 }

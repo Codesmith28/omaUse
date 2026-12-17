@@ -1,4 +1,5 @@
 mod db;
+#[forbid(unsafe_code)]
 mod tracker;
 
 use db::Db;
@@ -8,7 +9,10 @@ use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracker::{Tracker, current_week_dates, local_date, local_date_offset, normalize_app_name};
+use tracker::{
+    TimeZone, Tracker, current_week_dates_with_tz, local_date_offset_with_tz, local_date_with_tz,
+    normalize_app_name,
+};
 
 const DEFAULT_WEEK_START: u8 = 1;
 const RETENTION_DAYS: i32 = 90;
@@ -60,12 +64,17 @@ pub fn json_escape(input: &str) -> String {
     out
 }
 
-fn format_snapshot_json(db: &Db, now_ts: i64, week_start: u8) -> Result<String, String> {
-    let today = local_date(now_ts)?;
+fn format_snapshot_json(
+    db: &Db,
+    now_ts: i64,
+    week_start: u8,
+    tz: &TimeZone,
+) -> Result<String, String> {
+    let today = local_date_with_tz(now_ts, tz).ok_or_else(|| "local_date failed".to_string())?;
     let today_sec = db.get_daily_usage(&today.key)?;
     let month_sec = db.get_month_usage(&today.year_month)?;
 
-    let week_dates = current_week_dates(now_ts, week_start)?;
+    let week_dates = current_week_dates_with_tz(now_ts, week_start, tz)?;
     let mut week_total_sec = 0u64;
     let mut elapsed_days = 0u64;
     let mut week_json = String::from("[");
@@ -300,17 +309,28 @@ fn load_week_start(db: &Db) -> Result<u8, String> {
         .unwrap_or(DEFAULT_WEEK_START))
 }
 
+fn load_utc_offset_sec(db: &Db) -> Result<i32, String> {
+    Ok(db
+        .get_meta("utc_offset_sec")?
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|&o| (-43_200..=50_400).contains(&o))
+        .unwrap_or(0))
+}
+
 fn cmd_serve(state_dir: &Path) -> Result<(), String> {
     let db = Db::open(&state_dir.join("usage.db"))?;
     let now = now_unix();
 
-    let cutoff = local_date_offset(now, -RETENTION_DAYS)?.key;
+    let mut tz = TimeZone::system(load_utc_offset_sec(&db)?);
+    let cutoff = local_date_offset_with_tz(now, -RETENTION_DAYS, &tz)
+        .ok_or_else(|| "local_date_offset failed".to_string())?
+        .key;
     db.prune_older_than(&cutoff)?;
 
     let mut week_start = load_week_start(&db)?;
-    let mut tracker = Tracker::new(now)?;
+    let mut tracker = Tracker::new_with_tz(now, &tz)?;
 
-    let snap = format_snapshot_json(&db, now, week_start)?;
+    let snap = format_snapshot_json(&db, now, week_start, &tz)?;
     write_snapshot_atomic(state_dir, &snap).map_err(|e| format!("snapshot write failed: {e}"))?;
 
     let stdin = io::stdin();
@@ -373,12 +393,17 @@ fn cmd_serve(state_dir: &Path) -> Result<(), String> {
                 emit_ts = ts;
 
                 let prev_date = tracker.last_date.clone();
-                let (credited, attributed_app) = tracker.on_tick(active, locked, app, ts)?;
+                let (credited, attributed_app) =
+                    tracker.on_tick_with_tz(active, locked, app, ts, &tz)?;
                 let date_changed = tracker.last_date != prev_date;
 
                 if !credited.is_empty() || date_changed {
                     let cutoff = if date_changed {
-                        Some(local_date_offset(ts, -RETENTION_DAYS)?.key)
+                        Some(
+                            local_date_offset_with_tz(ts, -RETENTION_DAYS, &tz)
+                                .ok_or_else(|| "local_date_offset failed".to_string())?
+                                .key,
+                        )
                     } else {
                         None
                     };
@@ -403,17 +428,26 @@ fn cmd_serve(state_dir: &Path) -> Result<(), String> {
                         db.set_meta("week_start", &week_start.to_string())?;
                     }
                 }
+                if let Some(offset) = get_i64(&pairs, "utcOffsetSec") {
+                    if (-43_200..=50_400).contains(&offset) {
+                        let offset_i32 = offset as i32;
+                        db.set_meta("utc_offset_sec", &offset_i32.to_string())?;
+                        tz = TimeZone::system(offset_i32);
+                    }
+                }
             }
             "reset_today" => {
                 let ts = get_i64(&pairs, "ts").unwrap_or_else(now_unix);
                 emit_ts = ts;
-                let today = local_date(ts)?.key;
+                let today = local_date_with_tz(ts, &tz)
+                    .ok_or_else(|| "local_date failed".to_string())?
+                    .key;
                 db.reset_date(&today)?;
             }
             _ => continue,
         }
 
-        let snap = format_snapshot_json(&db, emit_ts, week_start)?;
+        let snap = format_snapshot_json(&db, emit_ts, week_start, &tz)?;
         write_snapshot_atomic(state_dir, &snap)
             .map_err(|e| format!("snapshot write failed: {e}"))?;
     }
@@ -435,12 +469,13 @@ fn cmd_status(state_dir: &Path, as_json: bool) -> Result<(), String> {
     let db = Db::open(&state_dir.join("usage.db"))?;
     let now = now_unix();
     let week_start = load_week_start(&db)?;
+    let tz = TimeZone::system(load_utc_offset_sec(&db)?);
 
     if as_json {
-        let snap = format_snapshot_json(&db, now, week_start)?;
+        let snap = format_snapshot_json(&db, now, week_start, &tz)?;
         println!("{snap}");
     } else {
-        let today = local_date(now)?;
+        let today = local_date_with_tz(now, &tz).ok_or_else(|| "local_date failed".to_string())?;
         let today_sec = db.get_daily_usage(&today.key)?;
         let month_sec = db.get_month_usage(&today.year_month)?;
         println!(
@@ -456,7 +491,8 @@ fn cmd_status(state_dir: &Path, as_json: bool) -> Result<(), String> {
 fn cmd_stats(state_dir: &Path, days: usize, month_only: bool, as_json: bool) -> Result<(), String> {
     let db = Db::open(&state_dir.join("usage.db"))?;
     let now = now_unix();
-    let today = local_date(now)?;
+    let tz = TimeZone::system(load_utc_offset_sec(&db)?);
+    let today = local_date_with_tz(now, &tz).ok_or_else(|| "local_date failed".to_string())?;
 
     if month_only {
         let month_sec = db.get_month_usage(&today.year_month)?;
@@ -492,7 +528,10 @@ fn cmd_stats(state_dir: &Path, days: usize, month_only: bool, as_json: bool) -> 
 
 fn cmd_apps(state_dir: &Path, as_json: bool) -> Result<(), String> {
     let db = Db::open(&state_dir.join("usage.db"))?;
-    let today = local_date(now_unix())?.key;
+    let tz = TimeZone::system(load_utc_offset_sec(&db)?);
+    let today = local_date_with_tz(now_unix(), &tz)
+        .ok_or_else(|| "local_date failed".to_string())?
+        .key;
     let apps = db.get_apps_for_date(&today)?;
 
     if as_json {
@@ -520,14 +559,17 @@ fn cmd_apps(state_dir: &Path, as_json: bool) -> Result<(), String> {
 fn cmd_reset(state_dir: &Path, today_only: bool) -> Result<(), String> {
     let db = Db::open(&state_dir.join("usage.db"))?;
     let now = now_unix();
+    let tz = TimeZone::system(load_utc_offset_sec(&db)?);
     if today_only {
-        let today = local_date(now)?.key;
+        let today = local_date_with_tz(now, &tz)
+            .ok_or_else(|| "local_date failed".to_string())?
+            .key;
         db.reset_date(&today)?;
     } else {
         db.reset_all()?;
     }
     let week_start = load_week_start(&db)?;
-    let snap = format_snapshot_json(&db, now, week_start)?;
+    let snap = format_snapshot_json(&db, now, week_start, &tz)?;
     write_snapshot_atomic(state_dir, &snap).map_err(|e| format!("snapshot write failed: {e}"))?;
     Ok(())
 }

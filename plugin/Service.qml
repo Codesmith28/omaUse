@@ -88,7 +88,8 @@ Item {
   function sendConfig() {
     sendCommand({
       op: "config",
-      weekStart: root.weekStart
+      weekStart: root.weekStart,
+      utcOffsetSec: Math.round(-new Date().getTimezoneOffset() * 60)
     })
   }
 
