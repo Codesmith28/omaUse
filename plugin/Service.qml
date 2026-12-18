@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
@@ -14,11 +13,11 @@ Item {
     var layout = shell && shell.barConfig && shell.barConfig.layout ? shell.barConfig.layout : null
     if (!layout) return ({})
     var sections = ["left", "centerBegin", "center", "centerEnd", "tray", "right"]
-    for (var s = 0; s < sections.length; s++) {
-      var list = layout[sections[s]]
+    for (let s = 0; s < sections.length; s++) {
+      const list = layout[sections[s]]
       if (!list || typeof list.length !== "number") continue
-      for (var i = 0; i < list.length; i++) {
-        var entry = list[i]
+      for (let i = 0; i < list.length; i++) {
+        const entry = list[i]
         if (entry && entry.id === "codesmith28.omause") {
           return entry
         }
@@ -41,10 +40,10 @@ Item {
       return String(activeToplevel.appId).slice(0, 64)
     }
     var entries = Hyprland.toplevels && Hyprland.toplevels.values ? Hyprland.toplevels.values : []
-    for (var i = 0; i < entries.length; i++) {
-      var entry = entries[i]
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]
       if (entry && entry.wayland === activeToplevel && entry.lastIpcObject) {
-        var cls = entry.lastIpcObject.class || entry.lastIpcObject.initialClass
+        const cls = entry.lastIpcObject.class || entry.lastIpcObject.initialClass
         if (cls && String(cls).trim() !== "") {
           return String(cls).slice(0, 64)
         }

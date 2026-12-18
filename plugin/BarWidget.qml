@@ -91,19 +91,19 @@ BarWidget {
     onFileChanged: reload()
     onLoaded: {
       try {
-        var parsed = JSON.parse(text())
+        const parsed = JSON.parse(text())
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
 
         function clampSec(v) {
-          var n = Number(v)
+          const n = Number(v)
           return (isFinite(n) && n >= 0) ? Math.floor(n) : 0
         }
 
-        var safeApps = []
+        const safeApps = []
         if (Array.isArray(parsed.apps)) {
-          var capped = parsed.apps.slice(0, 200)
-          for (var i = 0; i < capped.length; i++) {
-            var a = capped[i]
+          const capped = parsed.apps.slice(0, 200)
+          for (let i = 0; i < capped.length; i++) {
+            const a = capped[i]
             if (!a || typeof a !== "object") continue
             safeApps.push({
               id: String(a.id || "").slice(0, 64),
@@ -113,12 +113,12 @@ BarWidget {
           }
         }
 
-        var safeWeek = root.fileSnapshot.week
+        let safeWeek = root.fileSnapshot.week
         if (Array.isArray(parsed.week) && parsed.week.length === 7) {
-          var validWeek = true
-          var builtWeek = []
-          for (var w = 0; w < 7; w++) {
-            var d = parsed.week[w]
+          let validWeek = true
+          const builtWeek = []
+          for (let w = 0; w < 7; w++) {
+            const d = parsed.week[w]
             if (!d || typeof d !== "object" || Array.isArray(d)) {
               validWeek = false
               break
