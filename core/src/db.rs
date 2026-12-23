@@ -362,10 +362,12 @@ impl Db {
         })
     }
 
+    #[cfg(test)]
     pub fn prune_older_than(&self, cutoff_date: &str) -> Result<(), String> {
         self.delete_where_date_op("<", cutoff_date)
     }
 
+    #[cfg(test)]
     pub fn prune_older_than_in_tx(&self, cutoff_date: &str) -> Result<(), String> {
         self.delete_where_date_op_in_tx("<", cutoff_date)
     }
@@ -395,6 +397,42 @@ impl Db {
              ORDER BY active_sec DESC, app_id ASC",
         )?;
         self.bind_text(&stmt, 1, date)?;
+        let mut out = Vec::new();
+        loop {
+            let rc = unsafe { sqlite3_step(stmt.raw) };
+            match rc {
+                SQLITE_ROW => {
+                    let ptr = unsafe { sqlite3_column_text(stmt.raw, 0) };
+                    let app_id = if ptr.is_null() {
+                        String::new()
+                    } else {
+                        unsafe { CStr::from_ptr(ptr.cast::<c_char>()) }
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    let sec = unsafe { sqlite3_column_int64(stmt.raw, 1) }.max(0) as u64;
+                    out.push((app_id, sec));
+                }
+                SQLITE_DONE => break,
+                _ => return Err(self.last_error()),
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_apps_for_range(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<(String, u64)>, String> {
+        let stmt = self.prepare(
+            "SELECT app_id, SUM(active_sec) as total_sec FROM app_usage \
+             WHERE date >= ?1 AND date <= ?2 \
+             GROUP BY app_id \
+             ORDER BY total_sec DESC, app_id ASC",
+        )?;
+        self.bind_text(&stmt, 1, start_date)?;
+        self.bind_text(&stmt, 2, end_date)?;
         let mut out = Vec::new();
         loop {
             let rc = unsafe { sqlite3_step(stmt.raw) };

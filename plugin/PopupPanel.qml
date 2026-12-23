@@ -14,6 +14,7 @@ Item {
   property Item anchorItem: null
 
   property bool infoOpen: false
+  property bool insightsOpen: false
   property bool showAllApps: false
   property real sandProgress: 0.0
 
@@ -21,17 +22,76 @@ Item {
   property int selectedDayIndex: -1
 
   readonly property var snapshot: host ? host.snapshot : ({})
+  readonly property int weekOffset: host ? host.weekOffset : 0
+  readonly property var weekViewData: host ? host.weekViewData : null
+  readonly property bool isCurrentWeek: weekOffset === 0
+  readonly property bool hasFetchedWeek: weekViewData !== null && Number(weekViewData.offset) === weekOffset
+
   readonly property int todaySec: host ? host.todaySec : 0
-  readonly property int weekTotalSec: Number(snapshot.weekTotalSec) || 0
+  readonly property int weekTotalSec: hasFetchedWeek && !isCurrentWeek
+    ? (Number(weekViewData.weekTotalSec) || 0)
+    : (Number(snapshot.weekTotalSec) || 0)
+  readonly property int weekAvgSec: hasFetchedWeek
+    ? (Number(weekViewData.weekAvgSec) || 0)
+    : (Number(snapshot.weekAvgSec) || 0)
+  readonly property int prevWeekTotalSec: hasFetchedWeek ? (Number(weekViewData.prevWeekTotalSec) || 0) : 0
+  readonly property int activeDaysCount: hasFetchedWeek ? (Number(weekViewData.activeDays) || 0) : 0
+  readonly property int elapsedDaysCount: hasFetchedWeek ? (Number(weekViewData.elapsedDays) || 7) : 7
+  readonly property var peakDayData: hasFetchedWeek && weekViewData.peakDay ? weekViewData.peakDay : null
   readonly property int monthSec: Number(snapshot.monthSec) || 0
-  readonly property var appsList: snapshot.apps && snapshot.apps.length ? snapshot.apps : []
+
+  readonly property var activeAppsList: {
+    if (!isCurrentWeek && hasFetchedWeek && Array.isArray(weekViewData.apps)) {
+      return weekViewData.apps
+    }
+    return snapshot.apps && snapshot.apps.length ? snapshot.apps : []
+  }
+  readonly property var insightsAppsList: {
+    if (hasFetchedWeek && Array.isArray(weekViewData.apps) && weekViewData.apps.length > 0) {
+      return weekViewData.apps
+    }
+    return activeAppsList
+  }
+  readonly property int appsTotalSec: {
+    var total = 0
+    for (var i = 0; i < insightsAppsList.length; i++) {
+      total += Number(insightsAppsList[i].sec) || 0
+    }
+    return total
+  }
+  readonly property var appsList: activeAppsList
   readonly property int maxAppSec: appsList.length > 0 ? Math.max(1, Number(appsList[0].sec) || 1) : 1
   readonly property bool isOpen: host ? host.popupOpen : false
+
+  readonly property string weekRangeLabel: {
+    if (hasFetchedWeek && weekViewData.startDate && weekViewData.endDate) {
+      return formatShortDate(weekViewData.startDate) + " – " + formatShortDate(weekViewData.endDate)
+    }
+    return tr("week.current", "This Week")
+  }
 
   onIsOpenChanged: {
     if (!isOpen) {
       infoOpen = false
+      insightsOpen = false
     }
+  }
+
+  function formatShortDate(isoDate) {
+    var parts = String(isoDate || "").split("-")
+    if (parts.length !== 3) return String(isoDate || "")
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    var m = Math.max(1, Math.min(12, parseInt(parts[1], 10) || 1))
+    var d = parseInt(parts[2], 10) || 1
+    return months[m - 1] + " " + fmtNum(d)
+  }
+
+  function formatPctDelta(curr, prev) {
+    var c = Number(curr) || 0
+    var p = Number(prev) || 0
+    if (p <= 0) return ""
+    var pct = Math.round(((c - p) / p) * 100)
+    return (pct >= 0 ? "+" : "") + fmtNum(pct) + "%"
   }
 
   function tr(key, fallback) {
@@ -308,7 +368,47 @@ Item {
             id: infoMouse
             anchors.fill: parent
             hoverEnabled: true
-            onClicked: panel.infoOpen = !panel.infoOpen
+            onClicked: {
+              panel.infoOpen = !panel.infoOpen
+              if (panel.infoOpen) panel.insightsOpen = false
+            }
+          }
+        }
+
+        Rectangle {
+          id: insightsBadge
+          Layout.alignment: Qt.AlignVCenter
+          implicitWidth: insightsBadgeText.implicitWidth + Style.space(12)
+          height: Style.space(22)
+          radius: Style.cornerRadius
+          color: panel.insightsOpen
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.2)
+            : (insightsBadgeMouse.containsMouse
+                ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.12)
+                : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.06))
+
+          Text {
+            id: insightsBadgeText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "󰄨 " + panel.tr("insights.open", "Details")
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.weight: Font.Medium
+            color: panel.insightsOpen ? Commons.Color.accent : Commons.Color.popups.text
+          }
+
+          MouseArea {
+            id: insightsBadgeMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: {
+              panel.insightsOpen = !panel.insightsOpen
+              if (panel.insightsOpen) {
+                panel.infoOpen = false
+                if (panel.host) panel.host.fetchWeek(panel.weekOffset)
+              }
+            }
           }
         }
 
@@ -374,6 +474,85 @@ Item {
         }
       }
 
+      // Week navigation bar (browse previous weeks)
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(6)
+
+        Rectangle {
+          id: prevWeekBtn
+          implicitWidth: Style.space(24)
+          implicitHeight: Style.space(22)
+          radius: Style.cornerRadius
+          color: prevWeekMouse.containsMouse
+            ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.12)
+            : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.05)
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "‹"
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            color: Commons.Color.popups.text
+          }
+
+          MouseArea {
+            id: prevWeekMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: {
+              panel.selectedDayIndex = -1
+              panel.hoveredDayIndex = -1
+              if (panel.host) panel.host.navigateWeek(-1)
+            }
+          }
+        }
+
+        Text {
+          Layout.fillWidth: true
+          horizontalAlignment: Text.AlignHCenter
+          textFormat: Text.PlainText
+          text: panel.isCurrentWeek ? panel.tr("week.current", "This Week") : panel.weekRangeLabel
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          font.weight: Font.Medium
+          color: panel.isCurrentWeek ? Commons.Color.muted : Commons.Color.accent
+        }
+
+        Rectangle {
+          id: nextWeekBtn
+          implicitWidth: Style.space(24)
+          implicitHeight: Style.space(22)
+          radius: Style.cornerRadius
+          opacity: panel.weekOffset >= 0 ? 0.35 : 1.0
+          color: nextWeekMouse.containsMouse && panel.weekOffset < 0
+            ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.12)
+            : Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.05)
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "›"
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            color: Commons.Color.popups.text
+          }
+
+          MouseArea {
+            id: nextWeekMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: panel.weekOffset < 0
+            onClicked: {
+              panel.selectedDayIndex = -1
+              panel.hoveredDayIndex = -1
+              if (panel.host) panel.host.navigateWeek(1)
+            }
+          }
+        }
+      }
+
       // Smooth 7-day weekly curve + light grid
       Item {
         id: chartContainer
@@ -381,6 +560,9 @@ Item {
         implicitHeight: Style.space(128)
 
         readonly property var weekData: {
+          if (!panel.isCurrentWeek && panel.hasFetchedWeek && panel.weekViewData.week && panel.weekViewData.week.length === 7) {
+            return panel.weekViewData.week
+          }
           var w = panel.snapshot.week
           if (w && w.length === 7) return w
           return [
@@ -882,10 +1064,440 @@ Item {
         anchors.margins: Style.spacing.popupPadding
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
-        text: panel.tr("info.body", "Tracks active screen time via Wayland idle & appId. Excludes idle, lock, and sleep. Stored locally in SQLite3 (90 days). No window titles or keystrokes.")
+        text: panel.tr("info.body", "Tracks active screen time via Wayland idle & appId. Excludes idle, lock, and sleep. Stored locally in SQLite3. No window titles or keystrokes.")
         font.family: Style.font.family
         font.pixelSize: Style.font.body
         color: Commons.Color.popups.text
+      }
+    }
+  }
+
+  // Details & Insights Modal
+  PopupWindow {
+    id: insightsPopup
+    visible: panel.isOpen && panel.insightsOpen
+    color: "transparent"
+    implicitWidth: Style.space(420)
+    implicitHeight: Math.min(Style.space(560), insightsCard.implicitHeight)
+
+    anchor {
+      window: popup
+      adjustment: PopupAdjustment.Flip | PopupAdjustment.Slide
+      edges: Edges.Top | Edges.Right
+      gravity: Edges.Bottom | Edges.Right
+      onAnchoring: {
+        anchor.rect = Qt.rect(-Style.space(12), 0, popup.width + Style.space(24), 1)
+      }
+    }
+
+    BorderSurface {
+      id: insightsCard
+      width: parent.width
+      implicitHeight: insightsCol.implicitHeight + Style.spacing.popupPadding * 2
+      color: Commons.Color.popups.background
+      borderSpec: Border.localOrSurfaceSpec(
+        "popups",
+        "border",
+        Commons.Color.popups.border,
+        Commons.Color.popups.border,
+        Math.max(1, Style.space(2))
+      )
+      radius: Style.cornerRadius
+
+      Flickable {
+        anchors.fill: parent
+        anchors.margins: Style.spacing.popupPadding
+        contentHeight: insightsCol.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+
+        ColumnLayout {
+          id: insightsCol
+          width: parent.width
+          spacing: Style.space(12)
+
+          // Modal Header
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(8)
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(1)
+
+              Text {
+                textFormat: Text.PlainText
+                text: panel.tr("insights.title", "Usage Insights")
+                font.family: Style.font.family
+                font.pixelSize: Style.font.heading
+                font.weight: Font.DemiBold
+                color: Commons.Color.popups.text
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: panel.weekRangeLabel
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                color: Commons.Color.muted
+              }
+            }
+
+            Rectangle {
+              width: Style.space(24)
+              height: Style.space(24)
+              radius: width / 2
+              color: closeInsightsMouse.containsMouse
+                ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.12)
+                : "transparent"
+
+              Text {
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: "✕"
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                color: Commons.Color.muted
+              }
+
+              MouseArea {
+                id: closeInsightsMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                onClicked: panel.insightsOpen = false
+              }
+            }
+          }
+
+          // 2x2 Insight Summary Grid
+          GridLayout {
+            Layout.fillWidth: true
+            columns: 2
+            rowSpacing: Style.space(8)
+            columnSpacing: Style.space(8)
+
+            readonly property var topApp: panel.insightsAppsList.length > 0 ? panel.insightsAppsList[0] : null
+            readonly property string topAppShare: {
+              if (!topApp || panel.appsTotalSec <= 0) return "—"
+              var pct = Math.round(((Number(topApp.sec) || 0) / panel.appsTotalSec) * 100)
+              return String(topApp.name || topApp.id || "") + " · " + panel.fmtNum(pct) + "%"
+            }
+
+            Repeater {
+              model: [
+                {
+                  label: panel.tr("insights.avg", "Daily Avg"),
+                  value: panel.formatDuration(panel.weekAvgSec),
+                  sub: panel.prevWeekTotalSec > 0 ? (panel.formatPctDelta(panel.weekTotalSec, panel.prevWeekTotalSec) + " " + panel.tr("insights.wow", "vs prev wk")) : ""
+                },
+                {
+                  label: panel.tr("insights.peak", "Peak Day"),
+                  value: panel.peakDayData && panel.peakDayData.sec > 0 ? panel.formatDuration(panel.peakDayData.sec) : "—",
+                  sub: panel.peakDayData && panel.peakDayData.sec > 0 ? panel.dayLabel(panel.peakDayData.label) : ""
+                },
+                {
+                  label: panel.tr("insights.activeDays", "Active Days"),
+                  value: panel.fmtNum(panel.activeDaysCount) + " / " + panel.fmtNum(panel.elapsedDaysCount),
+                  sub: ""
+                },
+                {
+                  label: panel.tr("insights.topApp", "Top App"),
+                  value: parent.topApp ? panel.formatDuration(parent.topApp.sec) : "—",
+                  sub: parent.topAppShare
+                }
+              ]
+
+              delegate: Rectangle {
+                required property var modelData
+                Layout.fillWidth: true
+                implicitHeight: insightTileCol.implicitHeight + Style.space(12)
+                radius: Style.cornerRadius
+                color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.06)
+
+                ColumnLayout {
+                  id: insightTileCol
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.margins: Style.space(8)
+                  spacing: Style.space(2)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: modelData.label
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    color: Commons.Color.muted
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: modelData.value
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.weight: Font.DemiBold
+                    font.features: ({ "tnum": 1 })
+                    color: Commons.Color.popups.text
+                  }
+
+                  Text {
+                    visible: modelData.sub !== ""
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: modelData.sub
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    color: Commons.Color.accent
+                  }
+                }
+              }
+            }
+          }
+
+          // Week-over-Week comparison bar
+          ColumnLayout {
+            Layout.fillWidth: true
+            visible: panel.prevWeekTotalSec > 0 || panel.weekTotalSec > 0
+            spacing: Style.space(4)
+
+            readonly property int cmpMax: Math.max(1, panel.weekTotalSec, panel.prevWeekTotalSec)
+
+            RowLayout {
+              Layout.fillWidth: true
+              Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: panel.tr("insights.wow", "vs Previous Week")
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.weight: Font.DemiBold
+                color: Commons.Color.popups.text
+              }
+              Text {
+                textFormat: Text.PlainText
+                text: panel.prevWeekTotalSec > 0 ? panel.formatPctDelta(panel.weekTotalSec, panel.prevWeekTotalSec) : ""
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.features: ({ "tnum": 1 })
+                color: Commons.Color.accent
+              }
+            }
+
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+              Text {
+                Layout.preferredWidth: Style.space(58)
+                textFormat: Text.PlainText
+                text: panel.isCurrentWeek ? panel.tr("week.current", "This Week") : "Selected"
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                color: Commons.Color.muted
+              }
+              Rectangle {
+                Layout.fillWidth: true
+                height: Style.space(6)
+                radius: height / 2
+                color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08)
+                Rectangle {
+                  height: parent.height
+                  radius: parent.radius
+                  width: Math.max(panel.weekTotalSec > 0 ? Style.space(4) : 0, parent.width * (panel.weekTotalSec / parent.parent.parent.cmpMax))
+                  color: Commons.Color.accent
+                }
+              }
+              Text {
+                Layout.preferredWidth: Style.space(54)
+                horizontalAlignment: Text.AlignRight
+                textFormat: Text.PlainText
+                text: panel.formatDuration(panel.weekTotalSec)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.features: ({ "tnum": 1 })
+                color: Commons.Color.popups.text
+              }
+            }
+
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+              Text {
+                Layout.preferredWidth: Style.space(58)
+                textFormat: Text.PlainText
+                text: "Prev Wk"
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                color: Commons.Color.muted
+              }
+              Rectangle {
+                Layout.fillWidth: true
+                height: Style.space(6)
+                radius: height / 2
+                color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08)
+                Rectangle {
+                  height: parent.height
+                  radius: parent.radius
+                  width: Math.max(panel.prevWeekTotalSec > 0 ? Style.space(4) : 0, parent.width * (panel.prevWeekTotalSec / parent.parent.parent.cmpMax))
+                  color: Commons.Color.muted
+                  opacity: 0.65
+                }
+              }
+              Text {
+                Layout.preferredWidth: Style.space(54)
+                horizontalAlignment: Text.AlignRight
+                textFormat: Text.PlainText
+                text: panel.formatDuration(panel.prevWeekTotalSec)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.features: ({ "tnum": 1 })
+                color: Commons.Color.muted
+              }
+            }
+          }
+
+          // Daily Breakdown
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(4)
+
+            readonly property var weekRows: chartContainer.weekData
+            readonly property int maxDaySec: {
+              var m = 1
+              for (var i = 0; i < weekRows.length; i++) {
+                m = Math.max(m, Number(weekRows[i].sec) || 0)
+              }
+              return m
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              text: panel.tr("insights.breakdown", "Daily Breakdown")
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.weight: Font.DemiBold
+              color: Commons.Color.popups.text
+            }
+
+            Repeater {
+              model: parent.weekRows
+
+              delegate: RowLayout {
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+                opacity: modelData.isFuture ? 0.45 : 1.0
+
+                Text {
+                  Layout.preferredWidth: Style.space(24)
+                  textFormat: Text.PlainText
+                  text: panel.dayLabel(modelData.label)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.weight: modelData.isToday ? Font.DemiBold : Font.Normal
+                  color: modelData.isToday ? Commons.Color.accent : Commons.Color.popups.text
+                }
+
+                Rectangle {
+                  Layout.fillWidth: true
+                  height: Style.space(5)
+                  radius: height / 2
+                  color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.08)
+
+                  Rectangle {
+                    height: parent.height
+                    radius: parent.radius
+                    width: modelData.isFuture || (Number(modelData.sec) || 0) <= 0
+                      ? 0
+                      : Math.max(Style.space(4), parent.width * ((Number(modelData.sec) || 0) / parent.parent.parent.maxDaySec))
+                    color: modelData.isToday ? Commons.Color.accent : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.7)
+                  }
+                }
+
+                Text {
+                  Layout.preferredWidth: Style.space(52)
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText
+                  text: modelData.isFuture ? "—" : panel.formatDuration(modelData.sec)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.features: ({ "tnum": 1 })
+                  color: Commons.Color.muted
+                }
+              }
+            }
+          }
+
+          // Weekly App Share
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(4)
+
+            Text {
+              textFormat: Text.PlainText
+              text: panel.tr("insights.apps", "App Share")
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.weight: Font.DemiBold
+              color: Commons.Color.popups.text
+            }
+
+            Text {
+              visible: panel.insightsAppsList.length === 0
+              textFormat: Text.PlainText
+              text: panel.tr("insights.noData", "No usage recorded for this week")
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              color: Commons.Color.muted
+            }
+
+            Repeater {
+              model: panel.insightsAppsList.slice(0, 8)
+
+              delegate: RowLayout {
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                readonly property int sharePct: panel.appsTotalSec > 0
+                  ? Math.round(((Number(modelData.sec) || 0) / panel.appsTotalSec) * 100)
+                  : 0
+
+                Text {
+                  Layout.fillWidth: true
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                  text: String(modelData.name || modelData.id || "")
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  color: Commons.Color.popups.text
+                }
+
+                Text {
+                  Layout.preferredWidth: Style.space(32)
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText
+                  text: panel.fmtNum(parent.sharePct) + "%"
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.features: ({ "tnum": 1 })
+                  color: Commons.Color.accent
+                }
+
+                Text {
+                  Layout.preferredWidth: Style.space(52)
+                  horizontalAlignment: Text.AlignRight
+                  textFormat: Text.PlainText
+                  text: panel.formatDuration(modelData.sec)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.features: ({ "tnum": 1 })
+                  color: Commons.Color.muted
+                }
+              }
+            }
+          }
+        }
       }
     }
   }

@@ -9,13 +9,9 @@ use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracker::{
-    TimeZone, Tracker, current_week_dates_with_tz, local_date_offset_with_tz, local_date_with_tz,
-    normalize_app_name,
-};
+use tracker::{TimeZone, Tracker, current_week_dates_with_tz, local_date_with_tz, normalize_app_name};
 
 const DEFAULT_WEEK_START: u8 = 1;
-const RETENTION_DAYS: i32 = 90;
 const MAX_CMD_LINE_BYTES: usize = 4096;
 
 fn now_unix() -> i64 {
@@ -322,10 +318,6 @@ fn cmd_serve(state_dir: &Path) -> Result<(), String> {
     let now = now_unix();
 
     let mut tz = TimeZone::system(load_utc_offset_sec(&db)?);
-    let cutoff = local_date_offset_with_tz(now, -RETENTION_DAYS, &tz)
-        .ok_or_else(|| "local_date_offset failed".to_string())?
-        .key;
-    db.prune_older_than(&cutoff)?;
 
     let mut week_start = load_week_start(&db)?;
     let mut tracker = Tracker::new_with_tz(now, &tz)?;
@@ -398,24 +390,12 @@ fn cmd_serve(state_dir: &Path) -> Result<(), String> {
                 let date_changed = tracker.last_date != prev_date;
 
                 if !credited.is_empty() || date_changed {
-                    let cutoff = if date_changed {
-                        Some(
-                            local_date_offset_with_tz(ts, -RETENTION_DAYS, &tz)
-                                .ok_or_else(|| "local_date_offset failed".to_string())?
-                                .key,
-                        )
-                    } else {
-                        None
-                    };
                     db.with_transaction(|tx| {
                         for (date, sec) in &credited {
                             tx.add_daily_usage(date, *sec)?;
                             if let Some(ref app_id) = attributed_app {
                                 tx.add_app_usage(date, app_id, *sec)?;
                             }
-                        }
-                        if let Some(ref cutoff_date) = cutoff {
-                            tx.prune_older_than_in_tx(cutoff_date)?;
                         }
                         Ok(())
                     })?;
@@ -574,10 +554,133 @@ fn cmd_reset(state_dir: &Path, today_only: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn format_week_json(
+    db: &Db,
+    now_ts: i64,
+    week_start: u8,
+    offset: i32,
+    tz: &TimeZone,
+) -> Result<String, String> {
+    let clamped_offset = offset.min(0);
+    let today = local_date_with_tz(now_ts, tz).ok_or_else(|| "local_date failed".to_string())?;
+    let target_ts = now_ts + (clamped_offset as i64) * 7 * 86_400;
+    let week_dates = current_week_dates_with_tz(target_ts, week_start, tz)?;
+    let start_date = week_dates
+        .first()
+        .map(|d| d.date.clone())
+        .unwrap_or_else(|| today.key.clone());
+    let end_date = week_dates
+        .last()
+        .map(|d| d.date.clone())
+        .unwrap_or_else(|| today.key.clone());
+
+    let prev_target_ts = now_ts + ((clamped_offset - 1) as i64) * 7 * 86_400;
+    let prev_week_dates = current_week_dates_with_tz(prev_target_ts, week_start, tz)?;
+    let mut prev_week_total_sec = 0u64;
+    for prev_day in &prev_week_dates {
+        if prev_day.date <= today.key {
+            prev_week_total_sec += db.get_daily_usage(&prev_day.date)?;
+        }
+    }
+
+    let mut week_total_sec = 0u64;
+    let mut elapsed_days = 0u64;
+    let mut active_days = 0u64;
+    let mut peak_date = String::new();
+    let mut peak_label = "";
+    let mut peak_sec = 0u64;
+    let mut week_json = String::from("[");
+    for (index, week_day) in week_dates.iter().enumerate() {
+        if index > 0 {
+            week_json.push(',');
+        }
+        let is_today = week_day.date == today.key;
+        let is_future = week_day.date > today.key;
+        let day_seconds = if is_future {
+            0
+        } else {
+            let sec = db.get_daily_usage(&week_day.date)?;
+            week_total_sec += sec;
+            elapsed_days += 1;
+            if sec > 0 {
+                active_days += 1;
+            }
+            if sec > peak_sec {
+                peak_sec = sec;
+                peak_date = week_day.date.clone();
+                peak_label = week_day.label;
+            }
+            sec
+        };
+        week_json.push_str(&format!(
+            "{{\"date\":\"{}\",\"label\":\"{}\",\"sec\":{},\"isToday\":{},\"isFuture\":{}}}",
+            json_escape(&week_day.date),
+            json_escape(week_day.label),
+            day_seconds,
+            is_today,
+            is_future
+        ));
+    }
+    week_json.push(']');
+    let week_avg_sec = week_total_sec / elapsed_days.max(1);
+
+    let apps = db.get_apps_for_range(&start_date, &end_date)?;
+    let mut apps_json = String::from("[");
+    for (index, (app_id, app_sec)) in apps.iter().enumerate() {
+        if index > 0 {
+            apps_json.push(',');
+        }
+        let app_name = normalize_app_name(app_id);
+        apps_json.push_str(&format!(
+            "{{\"id\":\"{}\",\"name\":\"{}\",\"sec\":{}}}",
+            json_escape(app_id),
+            json_escape(&app_name),
+            app_sec
+        ));
+    }
+    apps_json.push(']');
+
+    let peak_json = format!(
+        "{{\"date\":\"{}\",\"label\":\"{}\",\"sec\":{}}}",
+        json_escape(&peak_date),
+        json_escape(peak_label),
+        peak_sec
+    );
+
+    Ok(format!(
+        "{{\"version\":1,\"offset\":{},\"startDate\":\"{}\",\"endDate\":\"{}\",\"weekTotalSec\":{},\"weekAvgSec\":{},\"prevWeekTotalSec\":{},\"activeDays\":{},\"elapsedDays\":{},\"peakDay\":{},\"week\":{},\"apps\":{}}}",
+        clamped_offset,
+        json_escape(&start_date),
+        json_escape(&end_date),
+        week_total_sec,
+        week_avg_sec,
+        prev_week_total_sec,
+        active_days,
+        elapsed_days,
+        peak_json,
+        week_json,
+        apps_json
+    ))
+}
+
+fn cmd_week(state_dir: &Path, offset: i32, as_json: bool) -> Result<(), String> {
+    let db = Db::open(&state_dir.join("usage.db"))?;
+    let now = now_unix();
+    let week_start = load_week_start(&db)?;
+    let tz = TimeZone::system(load_utc_offset_sec(&db)?);
+    let json = format_week_json(&db, now, week_start, offset, &tz)?;
+    if as_json {
+        println!("{json}");
+    } else {
+        println!("{json}");
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: omause <serve|status|stats|apps|reset> [options]");
+        eprintln!("Usage: omause <serve|status|stats|apps|week|reset> [options]");
         std::process::exit(1);
     }
 
@@ -585,6 +688,7 @@ fn main() {
     let mut state_dir_flag: Option<String> = None;
     let mut as_json = false;
     let mut days = 30usize;
+    let mut week_offset = 0i32;
     let mut month_only = false;
     let mut today_only = false;
 
@@ -604,6 +708,12 @@ fn main() {
                     days = args[arg_index].parse::<usize>().unwrap_or(30);
                 }
             }
+            "--offset" => {
+                arg_index += 1;
+                if arg_index < args.len() {
+                    week_offset = args[arg_index].parse::<i32>().unwrap_or(0);
+                }
+            }
             "--month" => month_only = true,
             "--today" => today_only = true,
             _ => {}
@@ -617,6 +727,7 @@ fn main() {
         "status" => cmd_status(&state_dir, as_json),
         "stats" => cmd_stats(&state_dir, days, month_only, as_json),
         "apps" => cmd_apps(&state_dir, as_json),
+        "week" => cmd_week(&state_dir, week_offset, as_json),
         "reset" => cmd_reset(&state_dir, today_only),
         other => Err(format!("unknown subcommand: {other}")),
     };

@@ -20,12 +20,38 @@ BarWidget {
   // Preview override for `omarchy agent look plugin --set`
   property var previewSnapshot: null
 
+  readonly property string resolvedBinPath: {
+    var url = String(Qt.resolvedUrl("bin/omause"))
+    return url.indexOf("file://") === 0 ? url.slice(7) : url
+  }
+
   property bool popupOpen: false
   property bool popupLoaded: false
   property real barHourglassAngle: 0
+  property int weekOffset: 0
+  property var weekViewData: null
+  property bool weekLoading: false
 
   function close() {
     popupOpen = false
+  }
+
+  function fetchWeek(offset) {
+    var clamped = Math.min(0, Math.floor(Number(offset) || 0))
+    root.weekOffset = clamped
+    root.weekLoading = true
+    if (weekFetchProcess.running) {
+      weekFetchProcess.running = false
+    }
+    weekFetchProcess.command = [root.resolvedBinPath, "week", "--offset", String(clamped), "--json"]
+    weekFetchProcess.running = true
+  }
+
+  function navigateWeek(delta) {
+    var next = Math.min(0, root.weekOffset + delta)
+    if (next !== root.weekOffset || !root.weekViewData) {
+      fetchWeek(next)
+    }
   }
 
   property var fileSnapshot: ({
@@ -168,7 +194,30 @@ BarWidget {
         root.popupLoaded = true
         root.popupOpen = !root.popupOpen
         root.barHourglassAngle += 180
+        if (root.popupOpen) {
+          root.fetchWeek(root.weekOffset)
+        }
       }
+    }
+  }
+
+  Process {
+    id: weekFetchProcess
+    stdout: StdioCollector {
+      onStreamFinished: {
+        root.weekLoading = false
+        try {
+          const parsed = JSON.parse(text())
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            root.weekViewData = parsed
+          }
+        } catch (e) {
+          // Keep existing week view data on parse error
+        }
+      }
+    }
+    onExited: function(code, status) {
+      root.weekLoading = false
     }
   }
 
