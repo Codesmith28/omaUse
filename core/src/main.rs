@@ -657,6 +657,10 @@ fn main() {
     }
 
     let subcmd = args[1].as_str();
+    if subcmd == "--version" {
+        println!("omause {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let mut state_dir_flag: Option<String> = None;
     let mut as_json = false;
     let mut days = 30usize;
