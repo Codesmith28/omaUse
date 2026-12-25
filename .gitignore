@@ -1,4 +1,5 @@
 core/target/
+plugin/bin/
 *.db
 *.db-wal
 *.db-shm
