@@ -3,7 +3,8 @@ import QtQuick.Shapes
 import qs.Commons
 
 // Hourglass drawn from curves. While flowing it turns over, runs through and
-// turns again; at rest the sand lies in the lower bulb. A full lower bulb turned over
+// turns again. Stopped, it keeps its sand where it was and carries on from there;
+// a turn already begun is finished first, so it never rests tilted. A full lower bulb turned over
 // is a full upper one, so the reset after the flip cannot be seen.
 Item {
   id: glass
@@ -49,13 +50,6 @@ Item {
       spin.angle = 0
       glass.level = 1
     }
-  }
-
-  onTurningChanged: {
-    if (turning) return
-    turn.stop()
-    spin.angle = 0
-    level = 0
   }
 
   // The bulbs' silhouette, filled as glass or as sand.

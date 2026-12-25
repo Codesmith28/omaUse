@@ -196,8 +196,8 @@ BarWidget {
         width: Style.bar.iconSize * 0.8
         height: Style.bar.iconSize
         color: button.foreground
-        // Nobody sees it turn on a hidden bar, under a fullscreen window or behind the lock.
-        flowing: !root.sessionLocked && !root.underFullscreen && !(root.bar && root.bar.barHidden)
+        // Only while in use: turning all day would keep the bar redrawing.
+        flowing: root.popupOpen || root.detailsOpen
       }
     }
 
