@@ -60,6 +60,20 @@ pub fn json_escape(input: &str) -> String {
     out
 }
 
+fn apps_json(apps: &[(String, u64)]) -> String {
+    let items: Vec<String> = apps
+        .iter()
+        .map(|(id, sec)| {
+            format!(
+                "{{\"id\":\"{}\",\"name\":\"{}\",\"sec\":{sec}}}",
+                json_escape(id),
+                json_escape(&normalize_app_name(id))
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
 fn format_snapshot_json(
     db: &Db,
     now_ts: i64,
@@ -70,7 +84,7 @@ fn format_snapshot_json(
     let today_sec = db.get_daily_usage(&today.key)?;
     let month_sec = db.get_month_usage(&today.year_month)?;
 
-    let week_dates = current_week_dates_with_tz(now_ts, week_start, tz)?;
+    let week_dates = current_week_dates_with_tz(now_ts, week_start, 0, tz)?;
     let mut week_total_sec = 0u64;
     let mut elapsed_days = 0u64;
     let mut week_json = String::from("[");
@@ -98,21 +112,7 @@ fn format_snapshot_json(
     week_json.push(']');
     let week_avg_sec = week_total_sec / elapsed_days.max(1);
 
-    let apps = db.get_apps_for_date(&today.key)?;
-    let mut apps_json = String::from("[");
-    for (index, (app_id, app_sec)) in apps.iter().enumerate() {
-        if index > 0 {
-            apps_json.push(',');
-        }
-        let app_name = normalize_app_name(app_id);
-        apps_json.push_str(&format!(
-            "{{\"id\":\"{}\",\"name\":\"{}\",\"sec\":{}}}",
-            json_escape(app_id),
-            json_escape(&app_name),
-            app_sec
-        ));
-    }
-    apps_json.push(']');
+    let apps_json = apps_json(&db.get_apps_for_date(&today.key)?);
 
     Ok(format!(
         "{{\"version\":1,\"updatedAt\":{},\"date\":\"{}\",\"todaySec\":{},\"weekTotalSec\":{},\"weekAvgSec\":{},\"monthSec\":{},\"weekStart\":{},\"week\":{},\"apps\":{}}}",
@@ -131,7 +131,7 @@ fn format_snapshot_json(
 pub fn write_snapshot_atomic(state_dir: &Path, json: &str) -> io::Result<()> {
     fs::create_dir_all(state_dir)?;
     fs::set_permissions(state_dir, fs::Permissions::from_mode(0o700))?;
-    let tmp_path = state_dir.join("snapshot.json.tmp");
+    let tmp_path = state_dir.join(format!("snapshot.json.{}.tmp", std::process::id()));
     let final_path = state_dir.join("snapshot.json");
     {
         let mut file = fs::File::create(&tmp_path)?;
@@ -383,6 +383,8 @@ fn cmd_serve(state_dir: &Path) -> Result<(), String> {
                 let app = get_str(&pairs, "app");
                 let ts = get_i64(&pairs, "ts").unwrap_or_else(now_unix);
                 emit_ts = ts;
+                // The system zone can change while we run.
+                tz = TimeZone::system(load_utc_offset_sec(&db)?);
 
                 let prev_date = tracker.last_date.clone();
                 let (credited, attributed_app) =
@@ -423,6 +425,8 @@ fn cmd_serve(state_dir: &Path) -> Result<(), String> {
                     .ok_or_else(|| "local_date failed".to_string())?
                     .key;
                 db.reset_date(&today)?;
+                // Time before the reset must not be credited by the next tick.
+                tracker.last_ts = Some(ts);
             }
             _ => continue,
         }
@@ -436,16 +440,6 @@ fn cmd_serve(state_dir: &Path) -> Result<(), String> {
 }
 
 fn cmd_status(state_dir: &Path, as_json: bool) -> Result<(), String> {
-    let snap_path = state_dir.join("snapshot.json");
-    if snap_path.exists() {
-        let content = fs::read_to_string(&snap_path)
-            .map_err(|e| format!("failed to read snapshot.json: {e}"))?;
-        if as_json {
-            println!("{}", content.trim());
-            return Ok(());
-        }
-    }
-
     let db = Db::open(&state_dir.join("usage.db"))?;
     let now = now_unix();
     let week_start = load_week_start(&db)?;
@@ -515,19 +509,7 @@ fn cmd_apps(state_dir: &Path, as_json: bool) -> Result<(), String> {
     let apps = db.get_apps_for_date(&today)?;
 
     if as_json {
-        print!("[");
-        for (i, (id, sec)) in apps.iter().enumerate() {
-            if i > 0 {
-                print!(",");
-            }
-            let name = normalize_app_name(id);
-            print!(
-                "{{\"id\":\"{}\",\"name\":\"{}\",\"sec\":{sec}}}",
-                json_escape(id),
-                json_escape(&name)
-            );
-        }
-        println!("]");
+        println!("{}", apps_json(&apps));
     } else {
         for (id, sec) in apps {
             println!("{}: {}", normalize_app_name(&id), format_duration(sec));
@@ -561,27 +543,15 @@ fn format_week_json(
     offset: i32,
     tz: &TimeZone,
 ) -> Result<String, String> {
-    let clamped_offset = offset.min(0);
-    let today = local_date_with_tz(now_ts, tz).ok_or_else(|| "local_date failed".to_string())?;
-    let target_ts = now_ts + (clamped_offset as i64) * 7 * 86_400;
-    let week_dates = current_week_dates_with_tz(target_ts, week_start, tz)?;
-    let start_date = week_dates
-        .first()
-        .map(|d| d.date.clone())
-        .unwrap_or_else(|| today.key.clone());
-    let end_date = week_dates
-        .last()
-        .map(|d| d.date.clone())
-        .unwrap_or_else(|| today.key.clone());
-
-    let prev_target_ts = now_ts + ((clamped_offset - 1) as i64) * 7 * 86_400;
-    let prev_week_dates = current_week_dates_with_tz(prev_target_ts, week_start, tz)?;
-    let mut prev_week_total_sec = 0u64;
-    for prev_day in &prev_week_dates {
-        if prev_day.date <= today.key {
-            prev_week_total_sec += db.get_daily_usage(&prev_day.date)?;
-        }
-    }
+    let clamped_offset = offset.clamp(-5200, 0);
+    let today = local_date_with_tz(now_ts, tz)
+        .ok_or_else(|| "local_date failed".to_string())?
+        .key;
+    let this_week_start = &current_week_dates_with_tz(now_ts, week_start, 0, tz)?[0].date;
+    let avg_week_sec = db.get_week_average(this_week_start)?;
+    let week_dates = current_week_dates_with_tz(now_ts, week_start, clamped_offset, tz)?;
+    let start_date = week_dates[0].date.clone();
+    let end_date = week_dates[6].date.clone();
 
     let mut week_total_sec = 0u64;
     let mut elapsed_days = 0u64;
@@ -594,9 +564,7 @@ fn format_week_json(
         if index > 0 {
             week_json.push(',');
         }
-        let is_today = week_day.date == today.key;
-        let is_future = week_day.date > today.key;
-        let day_seconds = if is_future {
+        let day_seconds = if week_day.is_future {
             0
         } else {
             let sec = db.get_daily_usage(&week_day.date)?;
@@ -612,33 +580,34 @@ fn format_week_json(
             }
             sec
         };
+        let day_apps = if week_day.is_future {
+            Vec::new()
+        } else {
+            db.get_apps_for_date(&week_day.date)?
+        };
         week_json.push_str(&format!(
-            "{{\"date\":\"{}\",\"label\":\"{}\",\"sec\":{},\"isToday\":{},\"isFuture\":{}}}",
+            "{{\"date\":\"{}\",\"label\":\"{}\",\"sec\":{},\"avgSec\":{},\"isToday\":{},\"isFuture\":{},\"apps\":{}}}",
             json_escape(&week_day.date),
             json_escape(week_day.label),
             day_seconds,
-            is_today,
-            is_future
+            db.get_weekday_average(&week_day.date, &today)?,
+            week_day.is_today,
+            week_day.is_future,
+            apps_json(&day_apps)
         ));
     }
     week_json.push(']');
     let week_avg_sec = week_total_sec / elapsed_days.max(1);
 
-    let apps = db.get_apps_for_range(&start_date, &end_date)?;
-    let mut apps_json = String::from("[");
-    for (index, (app_id, app_sec)) in apps.iter().enumerate() {
-        if index > 0 {
-            apps_json.push(',');
-        }
-        let app_name = normalize_app_name(app_id);
-        apps_json.push_str(&format!(
-            "{{\"id\":\"{}\",\"name\":\"{}\",\"sec\":{}}}",
-            json_escape(app_id),
-            json_escape(&app_name),
-            app_sec
-        ));
+    // Like-for-like: only as many days of the previous week as have elapsed in this one.
+    let prev_week_dates =
+        current_week_dates_with_tz(now_ts, week_start, clamped_offset - 1, tz)?;
+    let mut prev_week_total_sec = 0u64;
+    for prev_day in prev_week_dates.iter().take(elapsed_days as usize) {
+        prev_week_total_sec += db.get_daily_usage(&prev_day.date)?;
     }
-    apps_json.push(']');
+    let has_earlier = db.has_usage_before(&start_date)?;
+    let apps_json = apps_json(&db.get_apps_for_range(&start_date, &end_date)?);
 
     let peak_json = format!(
         "{{\"date\":\"{}\",\"label\":\"{}\",\"sec\":{}}}",
@@ -648,33 +617,36 @@ fn format_week_json(
     );
 
     Ok(format!(
-        "{{\"version\":1,\"offset\":{},\"startDate\":\"{}\",\"endDate\":\"{}\",\"weekTotalSec\":{},\"weekAvgSec\":{},\"prevWeekTotalSec\":{},\"activeDays\":{},\"elapsedDays\":{},\"peakDay\":{},\"week\":{},\"apps\":{}}}",
+        "{{\"version\":1,\"offset\":{},\"startDate\":\"{}\",\"endDate\":\"{}\",\"weekTotalSec\":{},\"weekAvgSec\":{},\"avgWeekSec\":{},\"prevWeekTotalSec\":{},\"activeDays\":{},\"elapsedDays\":{},\"peakDay\":{},\"week\":{},\"apps\":{},\"hasEarlier\":{}}}",
         clamped_offset,
         json_escape(&start_date),
         json_escape(&end_date),
         week_total_sec,
         week_avg_sec,
+        avg_week_sec,
         prev_week_total_sec,
         active_days,
         elapsed_days,
         peak_json,
         week_json,
-        apps_json
+        apps_json,
+        has_earlier
     ))
 }
 
-fn cmd_week(state_dir: &Path, offset: i32, as_json: bool) -> Result<(), String> {
+fn cmd_week(state_dir: &Path, offset: i32) -> Result<(), String> {
     let db = Db::open(&state_dir.join("usage.db"))?;
     let now = now_unix();
     let week_start = load_week_start(&db)?;
     let tz = TimeZone::system(load_utc_offset_sec(&db)?);
     let json = format_week_json(&db, now, week_start, offset, &tz)?;
-    if as_json {
-        println!("{json}");
-    } else {
-        println!("{json}");
-    }
+    println!("{json}");
     Ok(())
+}
+
+fn usage_error(msg: &str) -> ! {
+    eprintln!("omause error: {msg}");
+    std::process::exit(2);
 }
 
 fn main() {
@@ -697,8 +669,9 @@ fn main() {
         match args[arg_index].as_str() {
             "--state-dir" => {
                 arg_index += 1;
-                if arg_index < args.len() {
-                    state_dir_flag = Some(args[arg_index].clone());
+                match args.get(arg_index) {
+                    Some(dir) => state_dir_flag = Some(dir.clone()),
+                    None => usage_error("--state-dir needs a value"),
                 }
             }
             "--json" => as_json = true,
@@ -716,7 +689,8 @@ fn main() {
             }
             "--month" => month_only = true,
             "--today" => today_only = true,
-            _ => {}
+            // Ignoring a typo like `reset --toady` would wipe all history.
+            other => usage_error(&format!("unknown option: {other}")),
         }
         arg_index += 1;
     }
@@ -727,7 +701,7 @@ fn main() {
         "status" => cmd_status(&state_dir, as_json),
         "stats" => cmd_stats(&state_dir, days, month_only, as_json),
         "apps" => cmd_apps(&state_dir, as_json),
-        "week" => cmd_week(&state_dir, week_offset, as_json),
+        "week" => cmd_week(&state_dir, week_offset),
         "reset" => cmd_reset(&state_dir, today_only),
         other => Err(format!("unknown subcommand: {other}")),
     };
@@ -753,7 +727,7 @@ mod tests {
         write_snapshot_atomic(&dir, payload).unwrap();
 
         let snap_file = dir.join("snapshot.json");
-        let tmp_file = dir.join("snapshot.json.tmp");
+        let tmp_file = dir.join(format!("snapshot.json.{}.tmp", std::process::id()));
         assert!(snap_file.exists());
         assert!(!tmp_file.exists());
         let read_back = fs::read_to_string(&snap_file).unwrap();
@@ -783,5 +757,34 @@ mod tests {
             Some("foo\"op\":\"reset_today\"bar\\")
         );
         assert!(parse_top_level_object(r#"{"op":"tick"} trailing"#).is_none());
+    }
+
+    #[test]
+    fn week_json_contract() {
+        let dir = env::temp_dir().join(format!("omause_week_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let db = Db::open(&dir.join("usage.db")).unwrap();
+        let tz = TimeZone::fixed(0);
+        let now = 1_797_431_400; // Wed 2026-12-16
+        for (date, sec) in [("2026-12-07", 10), ("2026-12-09", 20), ("2026-12-10", 40)] {
+            db.add_daily_usage(date, sec).unwrap();
+        }
+        db.add_app_usage("2026-12-14", "firefox", 5).unwrap();
+
+        let json = format_week_json(&db, now, 1, 0, &tz).unwrap();
+        // Mon..Wed of last week only; Thursday's 40 s is excluded.
+        assert!(json.contains("\"prevWeekTotalSec\":30,"));
+        assert!(json.contains("\"hasEarlier\":true"));
+        assert!(json.contains(
+            "\"isFuture\":false,\"apps\":[{\"id\":\"firefox\",\"name\":\"Firefox\",\"sec\":5}]}"
+        ));
+        assert_eq!(json.matches("\"isFuture\":true,\"apps\":[]").count(), 4);
+
+        let past = format_week_json(&db, now, 1, -1, &tz).unwrap();
+        assert!(past.contains("\"hasEarlier\":false"));
+        assert!(format_week_json(&db, now, 1, i32::MIN, &tz).unwrap().contains("\"offset\":-5200,"));
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

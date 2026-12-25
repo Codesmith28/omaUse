@@ -271,6 +271,47 @@ impl Db {
         }
     }
 
+    /// Runs a query returning one integer; NULL (no rows to average) reads as 0.
+    fn query_sec(&self, sql: &str, args: &[&str]) -> Result<u64, String> {
+        let stmt = self.prepare(sql)?;
+        for (index, arg) in args.iter().enumerate() {
+            self.bind_text(&stmt, index as c_int + 1, arg)?;
+        }
+        if unsafe { sqlite3_step(stmt.raw) } != SQLITE_ROW {
+            return Err(self.last_error());
+        }
+        Ok(unsafe { sqlite3_column_int64(stmt.raw, 0) }.max(0) as u64)
+    }
+
+    /// Average of the used days before `today` that fall on the same weekday as `date`.
+    pub fn get_weekday_average(&self, date: &str, today: &str) -> Result<u64, String> {
+        self.query_sec(
+            "SELECT AVG(active_sec) FROM daily_usage WHERE active_sec > 0 AND date < ?2 \
+             AND strftime('%w', date) = strftime('%w', ?1)",
+            &[date, today],
+        )
+    }
+
+    /// Average total of the used weeks before the one starting on `week_start_date`.
+    pub fn get_week_average(&self, week_start_date: &str) -> Result<u64, String> {
+        self.query_sec(
+            "SELECT AVG(total) FROM (SELECT SUM(active_sec) AS total FROM daily_usage \
+             WHERE active_sec > 0 AND date < ?1 \
+             GROUP BY CAST((julianday(?1) - julianday(date) - 1) / 7 AS INTEGER))",
+            &[week_start_date],
+        )
+    }
+
+    pub fn has_usage_before(&self, date: &str) -> Result<bool, String> {
+        let stmt = self.prepare("SELECT 1 FROM daily_usage WHERE date < ?1 LIMIT 1")?;
+        self.bind_text(&stmt, 1, date)?;
+        match unsafe { sqlite3_step(stmt.raw) } {
+            SQLITE_ROW => Ok(true),
+            SQLITE_DONE => Ok(false),
+            _ => Err(self.last_error()),
+        }
+    }
+
     pub fn get_recent_days(&self, limit: usize) -> Result<Vec<(String, u64)>, String> {
         let limit_i64 = i64::try_from(limit).map_err(|_| "limit exceeds i64::MAX".to_string())?;
         let stmt = self.prepare(
@@ -490,6 +531,29 @@ mod tests {
         assert_eq!(db.get_daily_usage("2026-12-01").unwrap(), 150);
         assert_eq!(db.get_month_usage("2026-12").unwrap(), 350);
         assert_eq!(db.get_month_usage("2026-11").unwrap(), 999);
+
+        drop(db);
+        cleanup_db_files(&path);
+    }
+
+    #[test]
+    fn weekday_and_week_averages() {
+        let path = temp_db_path("averages");
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.get_weekday_average("2026-12-21", "2026-12-21").unwrap(), 0);
+        assert_eq!(db.get_week_average("2026-12-21").unwrap(), 0);
+        // Mondays 7, 14 and 21 (today); Sundays 13 and 20 close their weeks.
+        for (date, sec) in [
+            ("2026-12-07", 100),
+            ("2026-12-13", 10),
+            ("2026-12-14", 300),
+            ("2026-12-20", 30),
+            ("2026-12-21", 9999),
+        ] {
+            db.add_daily_usage(date, sec).unwrap();
+        }
+        assert_eq!(db.get_weekday_average("2026-12-21", "2026-12-21").unwrap(), 200);
+        assert_eq!(db.get_week_average("2026-12-21").unwrap(), 220);
 
         drop(db);
         cleanup_db_files(&path);

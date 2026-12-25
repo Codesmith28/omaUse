@@ -8,6 +8,9 @@ const MAX_EPOCH_SEC: i64 = 4_102_444_800; // 2100-01-01T00:00:00Z
 const MAX_TZIF_BYTES: usize = 256 * 1024;
 const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 pub const MAX_TICK_GAP_SEC: i64 = 90;
+const BROWSERS: [&str; 7] = [
+    "chrome", "chromium", "brave", "msedge", "vivaldi", "opera", "helium",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalDate {
@@ -310,7 +313,22 @@ pub fn sanitize_app_id(app: Option<&str>) -> Option<String> {
     }
 }
 
+/// Host of a Chromium web app id, `<browser>-<host>__<path>-<profile>`.
+fn web_app_host(app_id: &str) -> Option<&str> {
+    let (browser, rest) = app_id.split_once('-')?;
+    let (host, _) = rest.split_once("__")?;
+    if !BROWSERS.contains(&browser) || !host.contains('.') {
+        return None;
+    }
+    let short = host.strip_prefix("www.").or_else(|| host.strip_prefix("web."));
+    // Keep "web.com" whole.
+    Some(short.filter(|s| s.contains('.')).unwrap_or(host))
+}
+
 pub fn normalize_app_name(app_id: &str) -> String {
+    if let Some(host) = web_app_host(app_id) {
+        return host.to_string();
+    }
     let stripped = app_id.strip_suffix(".desktop").unwrap_or(app_id);
     let base = if stripped.contains('.') {
         stripped.rsplit('.').next().unwrap_or(stripped)
@@ -345,11 +363,12 @@ pub struct WeekDayDate {
     pub is_future: bool,
 }
 
-/// Returns the 7 days of the calendar week containing `now_ts`,
+/// Returns the 7 days of the calendar week `week_offset` weeks from the one containing `now_ts`,
 /// starting on `week_start` (Qt DayOfWeek `1..=7`, `1=Mo .. 7=Su`, default `1`).
 pub fn current_week_dates_with_tz(
     now_ts: i64,
     week_start: u8,
+    week_offset: i32,
     tz: &TimeZone,
 ) -> Result<Vec<WeekDayDate>, String> {
     let clamped = clamp_epoch(now_ts);
@@ -365,7 +384,7 @@ pub fn current_week_dates_with_tz(
 
     let mut out = Vec::with_capacity(7);
     for day_offset_in_week in 0..7 {
-        let offset = day_offset_in_week - days_since_start;
+        let offset = day_offset_in_week - days_since_start + 7 * week_offset;
         let day_entry = local_date_offset_with_tz(clamped, offset, tz)
             .ok_or_else(|| "local_date_offset_with_tz failed".to_string())?;
         out.push(WeekDayDate {
@@ -400,7 +419,8 @@ impl Tracker {
     }
 
     /// Processes a tick and returns `(credited_spans, attributed_app)`.
-    /// Credits `[prev_ts, timestamp_sec]` to `self.last_app` when `self.last_active && is_active`.
+    /// Credits `[prev_ts, timestamp_sec]` to `self.last_app` when `self.last_active` and this tick
+    /// is either active or locked. A merely idle tick (not active, not locked) credits nothing.
     pub fn on_tick_with_tz(
         &mut self,
         active: bool,
@@ -415,7 +435,7 @@ impl Tracker {
         let mut attributed_app = None;
 
         if let Some(prev_ts) = self.last_ts {
-            if self.last_active && is_active {
+            if self.last_active && (is_active || locked) {
                 credited = credit_elapsed_with_tz(prev_ts, clamped, tz)?;
                 if !credited.is_empty() {
                     attributed_app = self.last_app.clone();
@@ -577,7 +597,7 @@ mod tests {
     fn calendar_week_mon_and_sun() {
         let tz = TimeZone::fixed(0);
         let wed = 1_797_431_400;
-        let mon_week = current_week_dates_with_tz(wed, 1, &tz).unwrap();
+        let mon_week = current_week_dates_with_tz(wed, 1, 0, &tz).unwrap();
         assert_eq!(mon_week.len(), 7);
         assert_eq!(mon_week[0].label, "Mo");
         assert_eq!(mon_week[6].label, "Su");
@@ -586,7 +606,7 @@ mod tests {
         assert!(mon_week[3].is_future);
         assert!(mon_week[6].is_future);
 
-        let sun_week = current_week_dates_with_tz(wed, 7, &tz).unwrap();
+        let sun_week = current_week_dates_with_tz(wed, 7, 0, &tz).unwrap();
         assert_eq!(sun_week.len(), 7);
         assert_eq!(sun_week[0].label, "Su");
         assert_eq!(sun_week[6].label, "Sa");
@@ -594,6 +614,50 @@ mod tests {
         assert!(!sun_week[3].is_future);
         assert!(sun_week[4].is_future);
         assert!(sun_week[6].is_future);
+    }
+
+    #[test]
+    fn lock_credits_tail_but_idle_does_not() {
+        let tz = TimeZone::fixed(0);
+        let t0 = 1_797_431_400;
+        for (locked, expected) in [(true, 40), (false, 0)] {
+            let mut tracker = Tracker::new_with_tz(t0, &tz).unwrap();
+            tracker.on_tick_with_tz(true, false, Some("firefox"), t0, &tz).unwrap();
+            let (spans, app) = tracker.on_tick_with_tz(false, locked, None, t0 + 40, &tz).unwrap();
+            assert_eq!(spans.iter().map(|s| s.1).sum::<u64>(), expected);
+            assert_eq!(app.as_deref(), locked.then_some("firefox"));
+            let (after, _) = tracker.on_tick_with_tz(false, locked, None, t0 + 80, &tz).unwrap();
+            assert!(after.is_empty());
+        }
+    }
+
+    #[test]
+    fn past_week_uses_calendar_days_across_dst() {
+        let monday = days_from_civil(2026, 3, 30);
+        let tz = TimeZone {
+            transitions: vec![((monday - 1) * 86_400 + 3600, 3600)],
+            initial_offset_sec: 0,
+        };
+        // Monday 00:30 local; 7 * 86400 s earlier is Sunday 23:30, one week too far back.
+        let now = monday * 86_400 + 1800 - 3600;
+        let week = current_week_dates_with_tz(now, 1, -1, &tz).unwrap();
+        assert_eq!(week[0].date, "2026-03-23");
+        assert_eq!(week[6].date, "2026-03-29");
+        assert!(week.iter().all(|d| !d.is_today && !d.is_future));
+    }
+
+    #[test]
+    fn web_app_names() {
+        for (id, name) in [
+            ("chrome-web.whatsapp.com__-Default", "whatsapp.com"),
+            ("brave-chatgpt.com__-Default", "chatgpt.com"),
+            ("chrome-calendar.google.com__calendar_u_0_r-Default", "calendar.google.com"),
+            ("chromium-www.my-site.com__-Default", "my-site.com"),
+            ("chrome-web.com__-Default", "web.com"),
+        ] {
+            assert_eq!(normalize_app_name(id), name);
+        }
+        assert_eq!(normalize_app_name("foo-bar.baz__qux"), "Baz Qux");
     }
 
     #[test]
