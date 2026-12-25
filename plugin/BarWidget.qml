@@ -27,31 +27,41 @@ BarWidget {
 
   property bool popupOpen: false
   property bool popupLoaded: false
-  property real barHourglassAngle: 0
+  property bool detailsOpen: false
   property int weekOffset: 0
   property var weekViewData: null
-  property bool weekLoading: false
 
   function close() {
     popupOpen = false
   }
 
-  function fetchWeek(offset) {
-    var clamped = Math.min(0, Math.floor(Number(offset) || 0))
-    root.weekOffset = clamped
-    root.weekLoading = true
-    if (weekFetchProcess.running) {
-      weekFetchProcess.running = false
+  // The shell tells bar widgets, but not plugin services, when the session locks.
+  readonly property bool sessionLocked: bar ? bar.sessionLocked === true : false
+  onSessionLockedChanged: {
+    var service = bar && bar.shell ? bar.shell.serviceFor(moduleName) : null
+    if (service) service.locked = sessionLocked
+  }
+
+  // Every open starts at the current week.
+  onPopupOpenChanged: {
+    if (popupOpen) {
+      weekViewData = null
+      fetchWeek(0)
     }
-    weekFetchProcess.command = [root.resolvedBinPath, "week", "--offset", String(clamped), "--json"]
+  }
+
+  function fetchWeek(offset) {
+    root.weekOffset = Math.min(0, Math.floor(Number(offset) || 0))
+    // A preview brings its own data; a running fetch checks for a newer request when it exits.
+    if (root.previewSnapshot || weekFetchProcess.running) return
+    weekFetchProcess.fetchedOffset = root.weekOffset
+    weekFetchProcess.command = [root.resolvedBinPath, "week", "--offset", String(root.weekOffset), "--json"]
     weekFetchProcess.running = true
   }
 
   function navigateWeek(delta) {
     var next = Math.min(0, root.weekOffset + delta)
-    if (next !== root.weekOffset || !root.weekViewData) {
-      fetchWeek(next)
-    }
+    if (next !== root.weekOffset) fetchWeek(next)
   }
 
   property var fileSnapshot: ({
@@ -97,6 +107,7 @@ BarWidget {
 
   function formatDuration(sec) {
     var s = Math.max(0, Math.floor(Number(sec) || 0))
+    if (s === 0) return fmtNum(0) + "m"
     if (s < 60) return "<" + fmtNum(1) + "m"
     var mins = Math.floor(s / 60)
     var hrs = Math.floor(mins / 60)
@@ -150,6 +161,7 @@ BarWidget {
               break
             }
             builtWeek.push({
+              date: String(d.date || "").slice(0, 10),
               label: String(d.label || "").slice(0, 8),
               sec: clampSec(d.sec),
               isToday: Boolean(d.isToday),
@@ -168,6 +180,7 @@ BarWidget {
           week: safeWeek,
           apps: safeApps
         }
+        if (root.popupOpen || root.detailsOpen) root.fetchWeek(root.weekOffset)
       } catch (e) {
         // Ignore transient partial writes
       }
@@ -177,15 +190,14 @@ BarWidget {
   BarIconButton {
     id: button
     bar: root.bar
-    text: "\uF252"
-    textRotation: root.barHourglassAngle
-    labelText: ""
     tooltipText: root.tr("title", "omaUse") + " · " + root.formatDuration(root.todaySec)
-
-    Behavior on textRotation {
-      NumberAnimation {
-        duration: Style.duration(360)
-        easing.type: Easing.InOutCubic
+    iconComponent: Component {
+      Hourglass {
+        width: Style.bar.iconSize * 0.8
+        height: Style.bar.iconSize
+        color: button.foreground
+        // Nobody sees it turn on a hidden bar, under a fullscreen window or behind the lock.
+        flowing: !root.sessionLocked && !root.underFullscreen && !(root.bar && root.bar.barHidden)
       }
     }
 
@@ -193,31 +205,27 @@ BarWidget {
       if (mouseButton === Qt.LeftButton) {
         root.popupLoaded = true
         root.popupOpen = !root.popupOpen
-        root.barHourglassAngle += 180
-        if (root.popupOpen) {
-          root.fetchWeek(root.weekOffset)
-        }
       }
     }
   }
 
   Process {
     id: weekFetchProcess
+    property int fetchedOffset: 0
     stdout: StdioCollector {
       onStreamFinished: {
-        root.weekLoading = false
         try {
-          const parsed = JSON.parse(text())
+          const parsed = JSON.parse(text)
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
             root.weekViewData = parsed
           }
         } catch (e) {
-          // Keep existing week view data on parse error
+          console.warn("omause: could not read week data:", e)
         }
       }
     }
     onExited: function(code, status) {
-      root.weekLoading = false
+      if (fetchedOffset !== root.weekOffset) root.fetchWeek(root.weekOffset)
     }
   }
 
