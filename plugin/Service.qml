@@ -2,7 +2,9 @@ import QtQuick
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
+import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 
 Item {
   id: root
@@ -66,6 +68,16 @@ Item {
   function setting(name, fallback) {
     var v = widgetSettings ? widgetSettings[name] : undefined
     return (v === undefined || v === null) ? fallback : v
+  }
+
+  function retryLater() {
+    if (serveRestartAttempts >= 6) {
+      console.warn("omause: tracker did not start after 6 attempts; stopping")
+      return false
+    }
+    serveRestartAttempts += 1
+    serveRestartTimer.restart()
+    return true
   }
 
   function sendCommand(obj) {
@@ -154,7 +166,7 @@ Item {
     repeat: false
     onTriggered: {
       if (!serveProcess.running && root.serveRestartAttempts <= 6) {
-        serveProcess.running = true
+        fetchProcess.running = true
       }
     }
   }
@@ -175,10 +187,33 @@ Item {
     }
   }
 
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  // The tracker is not in the git repository: a new install or update gets it here.
+  Process {
+    id: fetchProcess
+    running: true
+    command: ["bash", String(Qt.resolvedUrl("fetch-binary.sh")).replace("file://", "")]
+    stderr: SplitParser {
+      onRead: function(line) {
+        console.warn("omause:", line)
+      }
+    }
+    onExited: function(code, status) {
+      if (code === 0) {
+        serveProcess.running = true
+      } else if (!root.retryLater()) {
+        Quickshell.execDetached(["omarchy-notification-send", strings.t("title", "omaUse"), strings.t("fetch.failed")])
+      }
+    }
+  }
+
   Process {
     id: serveProcess
     stdinEnabled: true
-    running: true
     command: [root.resolvedBinPath, "serve"]
     stderr: SplitParser {
       onRead: function(line) {
@@ -196,12 +231,7 @@ Item {
       if (ranLongEnough) {
         root.serveRestartAttempts = 0
       }
-      if (root.serveRestartAttempts < 6) {
-        root.serveRestartAttempts += 1
-        serveRestartTimer.restart()
-      } else {
-        console.warn("omause: serveProcess exceeded max restart attempts (6); stopping")
-      }
+      root.retryLater()
     }
   }
 

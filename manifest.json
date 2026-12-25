@@ -3,12 +3,13 @@
   "id": "codesmith28.omause",
   "name": "omaUse",
   "author": "codesmith28",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "license": "MIT",
   "description": "Screen time tracker and app usage monitor for Omarchy.",
   "kinds": ["service", "bar-widget"],
   "entryPoints": {
-    "service": "Service.qml",
-    "barWidget": "BarWidget.qml"
+    "service": "plugin/Service.qml",
+    "barWidget": "plugin/BarWidget.qml"
   },
   "barWidget": {
     "displayName": "omaUse",
