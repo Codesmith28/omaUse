@@ -9,7 +9,25 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check that the tag, manifest, crate and changelog agree
+        run: scripts/check-version.sh "$GITHUB_REF_NAME"
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Test
+        run: cargo test --locked --manifest-path core/Cargo.toml
+
   build:
+    needs: check
     strategy:
       matrix:
         include:
@@ -53,7 +71,7 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           PKG_CONFIG_ALLOW_CROSS: "1"
         run: |
-          cargo build --manifest-path core/Cargo.toml --release --target ${{ matrix.target }}
+          cargo build --locked --manifest-path core/Cargo.toml --release --target ${{ matrix.target }}
           ${{ matrix.strip }} core/target/${{ matrix.target }}/release/omause
           mkdir -p dist
           cp core/target/${{ matrix.target }}/release/omause dist/omause-linux-${{ matrix.arch }}
@@ -67,6 +85,11 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Take the release notes from the changelog
+        run: awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on = $2 == v; next} on' CHANGELOG.md > notes.md
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
@@ -84,4 +107,4 @@ jobs:
             dist/omause-linux-x86_64
             dist/omause-linux-aarch64
             dist/SHA256SUMS
-          generate_release_notes: true
+          body_path: notes.md
