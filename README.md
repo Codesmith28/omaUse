@@ -39,7 +39,7 @@ On its first start the plugin downloads the tracker for its version (about 350 K
 
 `make dev` builds the tracker from source (requires Rust) and installs the plugin, `make prod` does the same with the released tracker, and `make test` runs the checks.
 
-To release, set the new version in `manifest.json`, `core/Cargo.toml` and `core/Cargo.lock`, add its section to [CHANGELOG.md](CHANGELOG.md), and push the commit together with its tag: `git push --atomic origin main v1.2.3`. The release workflow checks that they all agree, runs the tests, and publishes the binaries.
+To release, set the new version in `manifest.json`, `core/Cargo.toml` and `core/Cargo.lock`, add its section to [CHANGELOG.md](CHANGELOG.md), and push the commit together with its tag: `git push --atomic origin main v1.2.3`. The release workflow checks that they all agree, runs the tests, publishes the binaries, and, when the repository is public, asks the Omarchy plugin marketplace to list or update the plugin. That last step needs a `MARKETPLACE_TOKEN` repository secret.
 
 ## License
 

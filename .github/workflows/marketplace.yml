@@ -1,0 +1,32 @@
+name: Marketplace
+
+# After every release, and by hand for a change on main that needs no new version.
+on:
+  workflow_call:
+    secrets:
+      MARKETPLACE_TOKEN:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: marketplace
+
+jobs:
+  submit:
+    # The marketplace only takes public repositories.
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main # It only accepts the newest commit there.
+
+      - name: Ask for the listing or its update
+        env:
+          # Classic token with the public_repo scope: the workflow's own token
+          # cannot open issues in another repository.
+          GH_TOKEN: ${{ secrets.MARKETPLACE_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::Add the MARKETPLACE_TOKEN repository secret"; exit 1; }
+          scripts/submit-marketplace.sh
