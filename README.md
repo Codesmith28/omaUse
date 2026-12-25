@@ -2,6 +2,12 @@
 
 Minimal active screen-time & app-usage tracker for the Omarchy bar.
 
+## Screenshots
+
+| Popup | Details |
+| :---: | :---: |
+| <img src="demo/popup.png" alt="Popup with today's and this week's screen time, a bar per day, and the top apps" width="260"> | <img src="preview.png" alt="Details window with the week's chart, statistics, and every app for the selected day" width="560"> |
+
 ## Transparency & Footprint
 
 - **Resource consumption:** tracker ~4.5 MB RSS, 0.0% idle CPU, <0.05% active CPU. The bar hourglass moves only while the popup or Details is open, so it costs nothing the rest of the time.
