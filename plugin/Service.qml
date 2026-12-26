@@ -60,8 +60,11 @@ Item {
   }
 
   property bool locked: false
+  // Nothing is recorded until the shell has said whether the session is locked.
+  property bool lockKnown: false
+  property bool trackerVerified: false
   property bool isIdle: idleMonitor.isIdle
-  property bool trackingActive: !isIdle && !locked
+  property bool trackingActive: !isIdle && lockKnown && !locked
   property int serveRestartAttempts: 0
   property double serveStartedAtMs: 0
 
@@ -148,7 +151,7 @@ Item {
     id: lockRecheckTimer
     interval: 2000
     repeat: true
-    running: root.locked
+    running: root.locked || !root.lockKnown
     onTriggered: root.checkLockState()
   }
 
@@ -157,7 +160,10 @@ Item {
     interval: 60000
     repeat: true
     running: root.trackingActive
-    onTriggered: root.sendTick()
+    onTriggered: {
+      root.checkLockState()
+      root.sendTick()
+    }
   }
 
   Timer {
@@ -174,16 +180,12 @@ Item {
   Process {
     id: lockCheckProcess
     command: ["omarchy-shell", "lock", "isLocked"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var out = String(text).trim().toLowerCase()
-        root.locked = (out === "true" || out === "1" || out === "locked")
-      }
-    }
+    stdout: StdioCollector { id: lockCheckOutput }
     onExited: function(code, status) {
-      if (code !== 0 && root.locked) {
-        root.locked = false
-      }
+      var out = code === 0 ? String(lockCheckOutput.text).trim() : ""
+      var known = out === "true" || out === "false"
+      if (known) root.locked = out === "true"
+      root.lockKnown = known
     }
   }
 
@@ -203,6 +205,7 @@ Item {
       }
     }
     onExited: function(code, status) {
+      root.trackerVerified = code === 0
       if (code === 0) {
         serveProcess.running = true
       } else if (!root.retryLater()) {
@@ -243,6 +246,7 @@ Item {
         active: root.trackingActive,
         idle: root.isIdle,
         locked: root.locked,
+        lockKnown: root.lockKnown,
         app: root.activeAppId,
         weekStart: root.weekStart,
         idleTimeoutSec: root.idleTimeoutSec

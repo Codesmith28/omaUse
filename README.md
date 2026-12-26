@@ -11,9 +11,9 @@ Minimal active screen-time & app-usage tracker for the Omarchy bar.
 ## Transparency & Footprint
 
 - **Resource consumption:** tracker ~4.5 MB RSS, 0.0% idle CPU, <0.05% active CPU. The bar hourglass moves only while the popup or Details is open, so it costs nothing the rest of the time.
-- **Polling / wakeup rate:** 0 Hz idle polling via Wayland `ext-idle-notify-v1` and event-driven `ToplevelManager`; flushes to SQLite on active-window switches and every 60s while active (up to `<60s` may be un-flushed on abrupt power-off or logout).
+- **Polling / wakeup rate:** 0 Hz idle polling via Wayland `ext-idle-notify-v1` and event-driven `ToplevelManager`; flushes to SQLite on active-window switches and every 60s while active, when the lock state is checked too (up to `<60s` may be un-flushed on abrupt power-off or logout).
 - **What is read & logged:** `YYYY-MM-DD`, active seconds, and sanitized Wayland `appId` (e.g. `firefox`, `ghostty`) in `~/.local/state/omarchy/omause/usage.db`.
-- **What is monitored:** Idle/active state, lock state, suspend jumps, and focused `appId` — **NO** window titles, **NO** keystrokes, **NO** telemetry. The only network access is the tracker download after an install or update.
+- **What is monitored:** Idle/active state, lock state, suspend jumps, and focused `appId` — **NO** window titles, **NO** keystrokes, **NO** telemetry. Nothing is recorded while the lock state is unknown. The only network access is the tracker download after an install or update.
 
 ## Install
 
@@ -21,7 +21,7 @@ Minimal active screen-time & app-usage tracker for the Omarchy bar.
 omarchy plugin add https://github.com/codesmith28/omaUse.git --enable
 ```
 
-On its first start the plugin downloads the tracker for its version (about 350 KB, x86_64 or aarch64) from this repository's [releases](https://github.com/codesmith28/omaUse/releases) and checks its SHA-256. Nothing is compiled on your machine.
+On its first start the plugin downloads the tracker for its version (about 350 KB, x86_64 or aarch64) from this repository's [releases](https://github.com/codesmith28/omaUse/releases). It runs the tracker only if it matches the SHA-256 in [plugin/SHA256SUMS](plugin/SHA256SUMS), which is part of the commit you installed, and checks that again every time it starts. Nothing is compiled on your machine.
 
 **Requirements:** `sqlite`, `jq` and `curl`, all part of Omarchy.
 
@@ -39,7 +39,11 @@ On its first start the plugin downloads the tracker for its version (about 350 K
 
 `make dev` builds the tracker from source (requires Rust) and installs the plugin, `make prod` does the same with the released tracker, and `make test` runs the checks.
 
-To release, set the new version in `manifest.json`, `core/Cargo.toml` and `core/Cargo.lock`, add its section to [CHANGELOG.md](CHANGELOG.md), and push the commit together with its tag: `git push --atomic origin main v1.2.3`. The release workflow checks that they all agree, runs the tests, publishes the binaries, and, when the repository is public, asks the Omarchy plugin marketplace to list or update the plugin. That last step needs a `MARKETPLACE_TOKEN` repository secret.
+To release, set the new version in `manifest.json`, `core/Cargo.toml` and `core/Cargo.lock`, add its section to [CHANGELOG.md](CHANGELOG.md), and commit. Then:
+
+1. Push only the tag: `git push origin v1.2.3`. The release workflow checks that the versions agree, runs the tests and publishes the binaries.
+2. Pin them: `gh release download v1.2.3 -p SHA256SUMS -D plugin --clobber`, and commit.
+3. Push `main`. Not earlier: until the checksums are pinned, the new version refuses to run its tracker. The marketplace workflow then asks the Omarchy plugin marketplace to list or update the plugin, which needs a `MARKETPLACE_TOKEN` repository secret.
 
 ## License
 

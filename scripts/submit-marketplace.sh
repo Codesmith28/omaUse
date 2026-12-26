@@ -13,9 +13,9 @@ commit="$(git rev-parse HEAD)"
 
 fail() { echo "submit-marketplace: $*" >&2; exit 1; }
 
-# Users get this commit, so its tracker has to be downloadable by anyone.
-curl -fsSL -o /dev/null "$url/releases/download/v$version/SHA256SUMS" \
-  || fail "release v$version is not publicly available"
+# Users get this commit, so it has to pin the tracker that anyone can download.
+curl -fsSL "$url/releases/download/v$version/SHA256SUMS" | cmp -s - plugin/SHA256SUMS \
+  || fail "plugin/SHA256SUMS does not match a public release v$version"
 
 submission() {
   cat <<BODY
@@ -40,7 +40,7 @@ _No response_
 Release v$version, commit $commit.
 
 - Tracks active screen time and the focused app ID. No window titles, keystrokes or telemetry. Data stays in a local SQLite database.
-- The tracker is a small Rust program, built from this repository by GitHub Actions. On first start, plugin/fetch-binary.sh downloads the one for this version from the repository's releases and verifies its SHA-256. That is the plugin's only network access.
+- The tracker is a small Rust program, built from this repository by GitHub Actions. On first start, plugin/fetch-binary.sh downloads the one for this version from the repository's releases. It is run only if it matches the SHA-256 pinned in this commit's plugin/SHA256SUMS, and so is a copy already on disk. That is the plugin's only network access.
 - Runs as the user, without root. scripts/uninstall.sh is a development helper; omarchy plugin remove is all a user needs.
 
 ### Submission checklist

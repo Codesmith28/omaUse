@@ -1,10 +1,10 @@
 name: Marketplace
 
-# After every release, and by hand for a change on main that needs no new version.
+# When main pins a release's checksums, and by hand for a change on main that needs no new version.
 on:
-  workflow_call:
-    secrets:
-      MARKETPLACE_TOKEN:
+  push:
+    branches: [main]
+    paths: [plugin/SHA256SUMS]
   workflow_dispatch:
 
 permissions:

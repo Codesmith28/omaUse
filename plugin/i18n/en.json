@@ -1,6 +1,6 @@
 {
   "title": "omaUse",
-  "fetch.failed": "Could not download the tracker, so screen time is not being recorded. Check your connection, then restart the shell.",
+  "fetch.failed": "Could not download or verify the tracker, so screen time is not being recorded. Check your connection, then restart the shell.",
   "info.body": "Tracks active screen time via Wayland idle & appId. Excludes idle, lock, and sleep. Stored locally in SQLite3. No window titles or keystrokes.",
   "stats.month": "This Month",
   "apps.title": "Top Apps",

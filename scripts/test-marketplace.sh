@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-printf '#!/bin/sh\nexit 0\n' > "$tmp/curl"
+printf '#!/bin/sh\ncat "${SUMS:-plugin/SHA256SUMS}"\n' > "$tmp/curl"
 cat > "$tmp/gh" <<'GH'
 #!/usr/bin/env bash
 if [[ $1 == api ]]; then printf '%s' "$ISSUES"; else echo "$1 $2 $3 | $*" | head -1; fi
@@ -30,4 +30,5 @@ expect "rejected submission is not repeated" "[$(issue 2 '[Plugin]: omaUse' clos
 expect "listed plugin gets an update" "[$listed]" 'issue create*\[Verify\]: Update codesmith28.omause*'
 expect "open update is edited" "[$(issue 3 '[Verify]: Update' open validated),$listed]" 'issue edit 3*\[Verify\]*'
 expect "same commit is left alone" "[$(issue 3 '[Verify]: Update' open validated "$(git rev-parse HEAD)"),$listed]" '#3 already asks for*'
+SUMS=/dev/null expect "commit without the released checksums" "[]" '*SHA256SUMS does not match*'
 echo "marketplace requests ok"

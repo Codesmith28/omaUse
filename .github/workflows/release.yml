@@ -94,11 +94,3 @@ jobs:
             dist/omause-linux-aarch64
             dist/SHA256SUMS
           body_path: notes.md
-
-  marketplace:
-    needs: release
-    permissions:
-      contents: read
-    uses: ./.github/workflows/marketplace.yml
-    secrets:
-      MARKETPLACE_TOKEN: ${{ secrets.MARKETPLACE_TOKEN }}

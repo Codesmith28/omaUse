@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The tracker's checksums are part of the plugin's own commit instead of the release, and a tracker already on disk is checked before it runs.
+- Nothing is recorded while the lock state is unknown. A failed or unrecognized lock check used to count as unlocked.
+
 ## 0.2.0 - 2026-12-25
 
 ### Added

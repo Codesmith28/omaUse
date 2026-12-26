@@ -24,6 +24,9 @@ jobs:
       - name: Check the marketplace request
         run: scripts/test-marketplace.sh
 
+      - name: Check that only the pinned tracker runs
+        run: scripts/test-fetch.sh
+
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
 

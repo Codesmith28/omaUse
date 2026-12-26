@@ -35,11 +35,18 @@ BarWidget {
     popupOpen = false
   }
 
+  function service() {
+    return bar && bar.shell ? bar.shell.serviceFor(moduleName) : null
+  }
+
   // The shell tells bar widgets, but not plugin services, when the session locks.
+  // False can also mean the bar went away, so an unlock is checked, not assumed.
   readonly property bool sessionLocked: bar ? bar.sessionLocked === true : false
   onSessionLockedChanged: {
-    var service = bar && bar.shell ? bar.shell.serviceFor(moduleName) : null
-    if (service) service.locked = sessionLocked
+    var svc = service()
+    if (!svc) return
+    if (sessionLocked) svc.locked = true
+    else svc.checkLockState()
   }
 
   // Every open starts at the current week.
@@ -54,6 +61,9 @@ BarWidget {
     root.weekOffset = Math.min(0, Math.floor(Number(offset) || 0))
     // A preview brings its own data; a running fetch checks for a newer request when it exits.
     if (root.previewSnapshot || weekFetchProcess.running) return
+    // The service checks the tracker's checksum; until then the popup shows the snapshot.
+    var svc = root.service()
+    if (!svc || !svc.trackerVerified) return
     weekFetchProcess.fetchedOffset = root.weekOffset
     weekFetchProcess.command = [root.resolvedBinPath, "week", "--offset", String(root.weekOffset), "--json"]
     weekFetchProcess.running = true
